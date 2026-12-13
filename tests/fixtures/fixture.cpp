@@ -1,0 +1,125 @@
+#ifdef _MSC_VER
+#define NOINLINE __declspec(noinline)
+#else
+#define NOINLINE __attribute__((noinline))
+#endif
+
+struct Basic { int n; };
+class Private {
+    int secret;
+public:
+    explicit constexpr Private(int value) : secret(value) {}
+};
+Basic basic{37}, negative{-3}, zero{0};
+Private hidden{42};
+
+struct Link { int value; Link *next; };
+Link last{30, nullptr}, middle{20, &last}, first{10, &middle};
+Link cycle{4, &cycle};
+struct List { int size; Link *head; };
+List empty_list{0, nullptr}, one_list{1, &last}, list{3, &first}, cyclic_list{4, &cycle};
+
+struct Node { int value; Node *left; Node *right; bool sentinel; };
+Node nil{0, &nil, &nil, true}, left{10, nullptr, nullptr, false},
+     right{30, &nil, &nil, false}, root{20, &left, &right, false},
+     cyclic{42, &cyclic, nullptr, false};
+struct Tree { Node *root; };
+Tree empty_tree{nullptr}, tree{&root}, leaf_tree{&left}, cyclic_tree{&cyclic}, sentinel_tree{&nil};
+
+int numbers[] = {11, 22, 33, 44};
+int big_values[100000] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10};
+struct Vector { int size; int *ptr; bool inline_storage; int buffer[3]; };
+Vector empty_vector{0, nullptr, false, {}}, vector{4, numbers, false, {}},
+       one_vector{1, numbers, false, {}}, internal{2, nullptr, true, {8, 9, 10}},
+       huge{100000, big_values, false, {}}, bad_size{-1, nullptr, false, {}},
+       null_vector{1, nullptr, false, {}}, bad_address{1, reinterpret_cast<int *>(1), false, {}};
+struct IndexList { int size; int values[4]; };
+IndexList reverse_list{4, {1, 2, 3, 4}}, empty_index{0, {}}, one_index{1, {17, 0, 0, 0}};
+struct Pointers { Basic *p; int *begin; int *end; };
+Pointers pointers{&basic, numbers, numbers + 4}, null_pointers{nullptr, numbers, numbers};
+
+namespace demo {
+template<class T> struct Box { T item; };
+template<class T, class U> struct Pair { T a; U b; };
+using Number = Box<int>;
+}
+demo::Number boxed{24};
+demo::Box<short> special{15};
+demo::Box<demo::Box<int>> nested_box{{51}};
+demo::Pair<unsigned short, int> pair{65535, -7};
+demo::Pair<short, int> pair_short{8, 1};
+demo::Pair<demo::Box<int>, demo::Box<demo::Box<int>>> nested_pair{{3}, {{6}}};
+
+struct Expr { int x, y; unsigned u; unsigned short small; unsigned long long wide; };
+Expr expr{-7, 3, 1u, 65535, 18446744073709551615ULL};
+struct Numeric { float real; int flag; };
+Numeric numeric{1.5f, 1}, minus_float{-0.25f, -1};
+struct Empty { int real; };
+Empty empty_expansion{10};
+struct Wrapper { Basic item; };
+Wrapper expanded{{21}};
+struct RawWrapper { Private item; };
+RawWrapper raw_expanded{Private{12}};
+struct Recursive { int value; Recursive *nested; };
+Recursive recursive{1, &recursive};
+struct Missing { int known; };
+Missing missing{5};
+
+struct Text { char utf8[12]; char16_t utf16[8]; };
+Text text{"h\xc3\xa9", u"\U0001F642"}, empty_text{"", u""}, bad_utf8{"\xff", u"ok"},
+     embedded{"a\0b", u"X\0Y"}, long_text{"abcdefghijk", u"abcdefg"};
+
+struct ModernLayout { int current; Basic *p; };
+struct LegacyLayout { int previous; };
+struct UnknownLayout { int raw; };
+struct AliasLayout { int current; Basic *p; };
+struct FutureLayout { int current; Basic *p; struct { int current; } future_layout; };
+struct InvalidOptionalLayout { int raw; };
+ModernLayout modern{45, &basic}, modern_null{46, nullptr};
+LegacyLayout legacy{21};
+UnknownLayout unknown_layout{99};
+AliasLayout alias_layout{18, &basic};
+FutureLayout future_layout{3, nullptr, {77}};
+InvalidOptionalLayout invalid_optional_layout{19};
+struct OptionalLayout { int valid; Basic *nullable; };
+OptionalLayout optional_layout{31, nullptr}, optional_fault{32, nullptr};
+
+struct ModeView { int count; int hidden; };
+ModeView mode_default{7, 20};
+struct ViewOwner { ModeView child; };
+ViewOwner view_owner{{8, 21}};
+struct OtherViewOwner { ModeView child; };
+OtherViewOwner other_view_owner{{9, 22}};
+struct SummaryCycle { SummaryCycle *next; };
+SummaryCycle summary_cycle{&summary_cycle};
+
+namespace demo {
+enum class Choice : unsigned long long { Low = 0, High = 9223372036854775808ULL };
+}
+struct EnumHolder { demo::Choice current; unsigned char flags; char32_t text[2]; };
+EnumHolder enum_high{demo::Choice::High, 5, U"\u2615"},
+           enum_low{demo::Choice::Low, 1, U""},
+           enum_other{static_cast<demo::Choice>(4), 2, U""};
+
+struct CustomValues { int count; int data[6]; };
+CustomValues custom_values{6, {2, 0, 5, -1, 9, 9}}, custom_empty{0, {}};
+struct CustomPointer { Link *start; };
+CustomPointer custom_pointer{&first}, custom_null{nullptr}, custom_cycle{&cycle};
+struct StuckLoop { int state; };
+StuckLoop stuck{0};
+struct LimitedLoop { int state; };
+LimitedLoop limited{11};
+
+extern "C" NOINLINE void natvisor_stop() {
+    volatile int keep = basic.n;
+    (void)keep;
+}
+
+int main() {
+    natvisor_stop();
+    basic.n = 99;
+    vector.size = 1;
+    numbers[0] = 81;
+    natvisor_stop();
+    return 0;
+}

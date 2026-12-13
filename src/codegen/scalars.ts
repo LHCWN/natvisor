@@ -1,0 +1,424 @@
+// C integer rules use metadata supplied by each debugger. These helpers
+// operate on typed values produced by generated Python expressions.
+export const scalars = String.raw`
+class _RenderError(Exception):
+    pass
+
+
+def _rank(name, size):
+    name = name.replace("unsigned ", "").replace("signed ", "").strip()
+    if name in ("bool", "char", "signed", "unsigned") and size == 1:
+        return 0
+    if "short" in name:
+        return 1
+    if "long long" in name:
+        return 4
+    if "long" in name:
+        return 3
+    return 2 if size >= 4 else size - 1
+
+
+_integer_types = (
+    ("int", "unsigned int"),
+    ("long", "unsigned long"),
+    ("long long", "unsigned long long"),
+)
+
+
+def _fits(number, bits, signed):
+    limit = 1 << (bits - signed)
+    return (-limit if signed else 0) <= number < limit
+
+
+def _make_int(context, number, tp, wrap=False):
+    bits, signed, _ = _int_type(tp)
+    if wrap or not signed:
+        number %= 1 << bits
+        if signed and number >= (1 << (bits - 1)):
+            number -= 1 << bits
+    if not _fits(number, bits, signed):
+        raise _RenderError("signed integer overflow")
+    return _make(context, tp, number)
+
+
+def _constant_type(context, text):
+    digits = text.rstrip("uUlL")
+    suffix = text[len(digits):].lower()
+    decimal = not digits.startswith("0")
+    base = 16 if digits[:2].lower() == "0x" else 2 if digits[:2].lower() == "0b" else 10 if decimal else 8
+    number = int(digits, base)
+    for signed_name, unsigned_name in _integer_types[suffix.count("l"):]:
+        for name in ([unsigned_name] if "u" in suffix else [signed_name] if decimal else [signed_name, unsigned_name]):
+            tp = _named_type(context, name)
+            bits, signed, _ = _int_type(tp)
+            if _fits(number, bits, signed):
+                return tp, number
+    raise _RenderError("integer literal exceeds supported target types")
+
+
+def _constant(context, text):
+    tp, number = _constant_type(context, text)
+    return _make(context, tp, number)
+
+
+def _boolean(context, outcome):
+    return _make(context, _named_type(context, "bool"), int(outcome))
+
+
+def _truth(value):
+    if _kind(value) == "pointer":
+        return _address(value) != 0
+    if _kind(value) == "float":
+        return _float(value) != 0
+    return _integer(value) != 0
+
+
+def _promote(context, tp):
+    bits, signed, rank = _int_type(tp)
+    if rank < 2:
+        int_type = _named_type(context, "int")
+        int_bits, _, _ = _int_type(int_type)
+        return int_type if signed or bits < int_bits else _named_type(context, "unsigned int")
+    return tp
+
+
+def _usual(context, a, b):
+    a, b = _promote(context, a), _promote(context, b)
+    ab, sa, ra = _int_type(a)
+    bb, sb, rb = _int_type(b)
+    if ra < rb or (ra == rb and sa and not sb):
+        a, b, ab, bb, sa, sb, ra, rb = b, a, bb, ab, sb, sa, rb, ra
+    if sa == sb or not sa or ab > bb:
+        return a
+    return _named_type(context, _integer_types[ra - 2][1])
+
+
+def _has_layout(probe):
+    try:
+        probe()
+        return True
+    except _EXPECTED:
+        return False
+
+
+def _try_layout(probe):
+    try:
+        return probe()
+    except _EXPECTED:
+        return None
+
+
+def _pointer_layout(tp):
+    if _type_kind(tp) != "pointer":
+        raise _RenderError("expected pointer type")
+    return _pointee(tp)
+
+
+def _indexed_type(tp, index_type):
+    _int_type(index_type)
+    return _index_type(tp)
+
+
+def _cast_type(context, name, operand):
+    target = _named_type(context, name)
+    if name == "bool":
+        return _logical_type(context, operand)
+    if _type_kind(target) == "pointer":
+        if _type_kind(operand) != "pointer":
+            _int_type(operand)
+    else:
+        _int_type(target)
+        _int_type(operand)
+    return target
+
+
+def _sizeof_type(context, name):
+    _type_size(_named_type(context, name))
+    return _size_type(context)
+
+
+def _logical_type(context, *types):
+    for scalar in types:
+        if _type_kind(scalar) not in ("bool", "int", "pointer", "float"):
+            raise _RenderError("expected scalar type in condition")
+    return _named_type(context, "bool")
+
+
+def _binary_type(context, op, left, right):
+    if op in ("&&", "||"):
+        return _logical_type(context, left, right)
+    lp, rp = _type_kind(left) == "pointer", _type_kind(right) == "pointer"
+    if lp or rp:
+        if lp != rp:
+            _int_type(right if lp else left)
+        if op in ("==", "!="):
+            return _named_type(context, "bool")
+        if lp and rp and op == "-":
+            return _size_type(context, True)
+        if lp != rp and (op == "+" or (op == "-" and lp)):
+            return left if lp else right
+        raise _RenderError("unsupported pointer operation")
+    _int_type(right)
+    tp = _promote(context, left) if op in ("<<", ">>") else _usual(context, left, right)
+    return _named_type(context, "bool") if op in ("==", "!=", "<", "<=", ">", ">=") else tp
+
+
+def _conditional_type(context, condition, yes, no):
+    _logical_type(context, condition)
+    return _ternary_type(context, yes, no)
+
+
+def _ternary_type(context, yes, no):
+    if yes == no:
+        return yes
+    if _type_kind(yes) in ("int", "bool") and _type_kind(no) in ("int", "bool"):
+        return _usual(context, yes, no)
+    raise _RenderError("conditional arms have unsupported mixed types")
+
+
+def _ternary(context, condition, yes, no, yes_type, no_type):
+    tp = _ternary_type(context, yes_type, no_type)
+    value = yes() if condition else no()
+    if _type(value) == tp:
+        return value
+    return _make_int(context, _integer(value), tp)
+
+
+def _converted(number, tp):
+    bits, signed, _ = _int_type(tp)
+    return number if signed else number % (1 << bits)
+
+
+def _cast(context, name, value):
+    tp = _named_type(context, name)
+    if name == "bool":
+        return _boolean(context, _truth(value))
+    if _type_kind(tp) == "pointer":
+        if _kind(value) == "pointer":
+            return _make(context, tp, _address(value))
+        if _integer(value) == 0:
+            return _make(context, tp, 0)
+        raise _RenderError("only zero may be cast from integer to pointer")
+    return _make_int(context, _integer(value), tp, wrap=True)
+
+
+def _sizeof(context, name):
+    return _make(context, _size_type(context), _type_size(_named_type(context, name)))
+
+
+def _unary(context, operator, value):
+    if operator == "*":
+        return _deref(value)
+    if operator == "&":
+        return _address_of(value)
+    if operator == "!":
+        return _boolean(context, not _truth(value))
+    tp = _promote(context, _type(value))
+    number = _integer(value)
+    result = -number if operator == "-" else ~number if operator == "~" else number
+    return _make_int(context, result, tp)
+
+
+def _div(a, b):
+    if not b:
+        raise _RenderError("division by zero")
+    quotient = abs(a) // abs(b)
+    return -quotient if (a < 0) != (b < 0) else quotient
+
+
+def _pointer_op(context, operator, left, right):
+    lp = _kind(left) == "pointer"
+    rp = _kind(right) == "pointer"
+    a = _address(left) if lp else _integer(left)
+    b = _address(right) if rp else _integer(right)
+    if operator in ("==", "!="):
+        if lp != rp and (b if lp else a):
+            raise _RenderError("pointer comparison requires another pointer or zero")
+        return _boolean(context, (a == b) == (operator == "=="))
+    if lp and rp:
+        if operator != "-" or not _same_pointee(left, right):
+            raise _RenderError("unsupported pointer operation")
+        size = _type_size(_pointee(_type(left)))
+        if not (a and b) or (a - b) % size:
+            raise _RenderError("invalid pointer difference")
+        return _make_int(context, (a - b) // size, _size_type(context, True))
+    if operator == "+" or (operator == "-" and lp):
+        return _offset(left, b if operator == "+" else -b) if lp else _offset(right, a)
+    raise _RenderError("unsupported pointer operation")
+
+
+def _binary(context, op, left, right):
+    if "pointer" in (_kind(left), _kind(right)):
+        return _pointer_op(context, op, left, right)
+    a, b = _integer(left), _integer(right)
+    if op in ("<<", ">>"):
+        tp = _promote(context, _type(left))
+        bits, signed, _ = _int_type(tp)
+        if b < 0 or b >= bits or (op == "<<" and signed and a < 0):
+            raise _RenderError("invalid C++ shift")
+        return _make_int(context, a << b if op == "<<" else a >> b, tp)
+    tp = _usual(context, _type(left), _type(right))
+    a, b = _converted(a, tp), _converted(b, tp)
+    if op == "==":
+        return _boolean(context, a == b)
+    if op == "!=":
+        return _boolean(context, a != b)
+    if op == "<":
+        return _boolean(context, a < b)
+    if op == "<=":
+        return _boolean(context, a <= b)
+    if op == ">":
+        return _boolean(context, a > b)
+    if op == ">=":
+        return _boolean(context, a >= b)
+    if op in ("/", "%"):
+        quotient = _div(a, b)
+        bits, signed, _ = _int_type(tp)
+        if signed and not _fits(quotient, bits, signed):
+            raise _RenderError("signed integer division overflow")
+        result = quotient if op == "/" else a - quotient * b
+    elif op == "+":
+        result = a + b
+    elif op == "-":
+        result = a - b
+    elif op == "*":
+        result = a * b
+    elif op == "&":
+        result = a & b
+    elif op == "|":
+        result = a | b
+    elif op == "^":
+        result = a ^ b
+    else:
+        raise AssertionError("unknown generated operator: " + op)
+    return _make_int(context, result, tp)
+
+
+def _enum_constant(context, scope, name):
+    tp = _enum_type(context, scope)
+    for label, number in _enum_members(tp):
+        if label == name:
+            return tp, number
+    raise _RenderError("unknown enumerator: " + scope + "::" + name)
+
+
+def _enumerator(context, scope, name):
+    tp, number = _enum_constant(context, scope, name)
+    return _make(context, tp, number)
+
+
+def _enum_label(value):
+    tp = _type(value)
+    if not _is_enum(tp):
+        raise _RenderError("en requires an enum value")
+    number = _integer(value)
+    for label, member in _enum_members(tp):
+        if member == number:
+            return label
+    return str(number)
+
+
+def _nested_summary(value, view, depth, include_address):
+    if depth >= _MAX_DEPTH:
+        raise _RenderError("nested summary depth exceeded")
+    prefix = ""
+    if _kind(value) == "pointer":
+        address = _address(value)
+        if not address:
+            return "0x0"
+        if include_address:
+            prefix = format(address, "#x") + " "
+        value = _deref(value)
+    selected = _select(value, view)
+    if selected is not None and selected[1] is not None:
+        rendered = selected[1](value, view, depth + 1)
+        if rendered is not None:
+            return prefix + rendered
+    if _kind(value) in ("pointer", "int", "bool", "float"):
+        return prefix + _format(value, value, "", view=view, depth=depth + 1)
+    raise _RenderError("no summary for nested visualization in view " + (view or "<default>"))
+
+
+def _text(value, specification, length):
+    width = 2 if specification in ("su", "sub") else 4 if specification.startswith("s32") else 1
+    encoding = "utf-16-le" if width == 2 else "utf-32-le" if width == 4 else (
+        "utf-8" if specification.startswith("s8") else "latin-1")
+    data = bytearray()
+    element_type, available = _element_type(value)
+    if _type_size(element_type) != width:
+        raise _RenderError("string format and element width disagree")
+    limit = _MAX_STRING_BYTES // width
+    if length is not None and (length < 0 or (available is not None and length > available)):
+        raise _RenderError("invalid string length")
+    units = limit if length is None and available is None else available if length is None else length
+    capped = units > limit or (length is None and available is None)
+    for index in range(min(limit, units)):
+        unit = _integer(_index(value, index)) % (1 << (width * 8))
+        if not unit and length is None:
+            capped = False
+            break
+        data.extend(unit.to_bytes(width, "little"))
+    text = data.decode(encoding, errors="replace") + ("…" if capped else "")
+    return text.replace("\0", "\\0") if specification.endswith("b") else _json_quote(text)
+
+
+def _format(context, value, specification, length=None, view=_DEFAULT_VIEW, depth=0):
+    if specification in ("s", "sb", "s8", "s8b", "su", "sub", "s32", "s32b"):
+        return _text(value, specification, length)
+    if specification == "array":
+        _, available = _element_type(value)
+        if length < 0 or (available is not None and length > available):
+            raise _RenderError("invalid display array length")
+        limit = min(_MAX_CHILDREN, _MAX_STRING_BYTES, length)
+        elements = []
+        size = 2
+        for index in range(limit):
+            element = _format(context, _index(value, index), "", view=view, depth=depth)
+            size += len(element.encode("utf-8")) + 2
+            if size > _MAX_STRING_BYTES:
+                break
+            elements.append(element)
+        if len(elements) < length:
+            elements.append("…")
+        return "[" + ", ".join(elements) + "]"
+    kind = _kind(value)
+    if specification == "en":
+        return _enum_label(value)
+    if specification == "g":
+        return format(_float(value), "g") if kind == "float" else str(_integer(value))
+    if specification in ("e", "f"):
+        return format(_float(value) if kind == "float" else float(_integer(value)), specification)
+    if kind == "pointer":
+        if not specification:
+            return format(_address(value), "#x")
+        if specification in ("x", "X", "xb", "Xb", "o", "b", "bb", "d"):
+            return _format_number(_address(value), _type_size(_type(value)) * 8, specification)
+        raise _RenderError("expected numeric format for pointer")
+    if kind == "float" and not specification:
+        return str(_float(value))
+    if kind in ("int", "bool"):
+        number = _integer(value)
+        if specification:
+            bits, _, _ = _int_type(_type(value))
+            return _format_number(number, bits, specification)
+        if kind == "bool" and not specification:
+            return "true" if number else "false"
+        return str(number)
+    if kind == "other" and not specification:
+        return _nested_summary(value, view, depth, False)
+    raise _RenderError("display expression requires a supported scalar or string format")
+
+
+def _format_number(number, bits, specification):
+    if specification == "d":
+        return str(number)
+    unsigned = number % (1 << bits)
+    if specification in ("b", "bb"):
+        return ("0b" if specification == "b" else "") + format(unsigned, "0" + str(bits) + "b")
+    if specification == "o":
+        return "0" + format(unsigned, "0" + str((bits + 2) // 3) + "o")
+    digits = {"x": "#x", "X": "#X", "xb": "x", "Xb": "X"}
+    if specification not in digits:
+        raise _RenderError("unsupported numeric format")
+    return format(unsigned, digits[specification])
+`;

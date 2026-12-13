@@ -1,0 +1,62 @@
+# Local testing with GDB and LLDB
+
+## Linux and WSL
+
+Install Node.js 22 or newer with npm, CMake 3.20 or newer, Ninja, a C++17 compiler, Python 3, and GDB and LLDB builds with embedded Python. The test driver checks generated Python with a standalone interpreter and then loads it into each debugger.
+
+```bash
+npm ci
+npm run test:local
+```
+
+The shell wrapper selects both debuggers. It builds an ELF/DWARF fixture and checks registered summaries and children against the same expected data in GDB and LLDB. The default profile reads initialized global values directly from the ELF image. It also verifies reload, child lookup, and bounded traversal without requiring a running inferior.
+
+Select a debugger executable with `NATVISOR_GDB` or `NATVISOR_LLDB`. Override the compiler, CMake, and the Python syntax checker with `NATVISOR_CXX`, `NATVISOR_CMAKE`, and `NATVISOR_PYTHON`.
+
+```bash
+NATVISOR_GDB=/usr/bin/gdb NATVISOR_LLDB=/path/to/llvm-build/bin/lldb npm run test:local
+NATVISOR_LLDB=/path/to/lldb NATVISOR_CXX=clang++ \
+  NATVISOR_ARTIFACTS=artifacts/debuggers/clang npm run test:local
+NATVISOR_LLDB=/path/to/lldb NATVISOR_VIEW=debug \
+  NATVISOR_ARTIFACTS=artifacts/debuggers/debug-view npm run test:local
+```
+
+Use `--live` for the inferior lifecycle profile.
+
+```bash
+NATVISOR_LLDB=/path/to/lldb npm run test:local -- --live
+```
+
+The live profile verifies a breakpoint hit, reads the same fixture through the debugger, continues execution, and checks the refreshed values at a second stop. A failed debugger produces a failed test result while the runner still attempts the other debugger. If process creation is restricted, use the ELF profile and record the live profile as blocked. See [debugger troubleshooting](troubleshooting.md#debugger-and-environment-failures).
+
+On native Windows, use [the PowerShell wrapper](windows.md). The ELF profile is Linux-specific.
+
+## Run the original LLVM Natvis
+
+Use LLVM revision `d9e90fd83ac2cb43cac950872493cdb2f723335c`, as pinned in [the corpus manifest](../tests/corpus/manifest.json). The fixture needs LLVM headers, generated configuration headers, and the `LLVMSupport` and `LLVMDemangle` archives from that build. For a configured LLVM Ninja build, these targets can be built on their own.
+
+```bash
+cmake -S /path/to/llvm-project/llvm -B /path/to/llvm-build -G Ninja
+cmake --build /path/to/llvm-build --target LLVMSupport LLVMDemangle
+```
+
+```bash
+NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project \
+NATVISOR_LLVM_BUILD=/path/to/llvm-build \
+NATVISOR_LLDB=/path/to/lldb \
+npm run test:local:corpus
+```
+
+This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks three `llvm::ArrayRef<int>` lengths and three `llvm::StringRef` values, including an embedded NUL. The checkout's Natvis files are used directly.
+
+For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries.
+
+```bash
+NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:corpus -- llvm clang
+```
+
+## Find diagnostic output
+
+The integration suites write `result.json`, generated Python, coverage, exact debugger commands, and per-debugger logs under `artifacts/debuggers/elf`, `live`, `llvm`, or `llvm-string-view`. Set `NATVISOR_ARTIFACTS` to choose a location. For the corpus wrapper, the variable points to the parent of its two debugger profiles. Translation-only corpus reports go to `artifacts/corpus/reports`.
+
+An accepted corpus rule has reached code generation. A debugger import checks formatter registration. A fixture result checks actual summaries, child names, types, values, and ordering. See the [observed results](results.md) for the level reached by each project.

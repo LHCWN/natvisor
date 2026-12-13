@@ -1,0 +1,392 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { test } from "node:test";
+import { generateGdb, generateLldb, parseNatvis, transpile } from "natvisor";
+import { parseDisplay, parseExpression } from "../../dist/frontend/expressions.js";
+import { exact, overlaps, parseTypePattern, typeRegex } from "../../dist/frontend/types.js";
+
+const uri = "http://schemas.microsoft.com/vstudio/debugger/natvis/2010";
+const document = (body = "") => `<AutoVisualizer xmlns="${uri}">\n${body}\n</AutoVisualizer>`;
+const type = (body, name = "Probe", attributes = "") => `<Type Name="${name}" ${attributes}>${body}</Type>`;
+const display = (text, attributes = "") => `<DisplayString ${attributes}>${text}</DisplayString>`;
+const item = (text, attrs = 'Name="value"') => `<Item ${attrs}>${text}</Item>`;
+const expand = (text) => `<Expand>${text}</Expand>`;
+const source = (text, name = "fixture.natvis") => [{ name, text }];
+const generate = (body, options, target = "gdb") => transpile(source(document(body)), target, options);
+
+const validExpressions = [
+  ["0", "integer"], ["7", "integer"], ["010", "integer"], ["0xFFFFuL", "integer"], ["0b1001", "integer"],
+  ["18446744073709551615ULL", "integer"], ["true", "bool"], ["false", "bool"], ["field", "identifier"],
+  ["this", "identifier"], ["nullptr", "identifier"], ["other.member", "member"], ["other->member", "member"],
+  ["array[3]", "index"], ["a[1][0].n", "member"], ["(field)", "identifier"], ["-field", "unary"], ["+field", "unary"],
+  ["~bits", "unary"], ["!enabled", "unary"], ["*pointer", "unary"], ["&field", "unary"], ["a+b*c", "binary"],
+  ["a/b%2", "binary"], ["a<<2", "binary"], ["a>>1", "binary"], ["a<=b", "binary"], ["a>=b", "binary"],
+  ["a==b", "binary"], ["a!=b", "binary"], ["a&b^c|d", "binary"], ["a&&b||c", "binary"], ["a?b:c?d:e", "conditional"],
+  ["(unsigned long long)bits", "cast"], ["(void *)data", "cast"], ["(int*)data", "cast"], ["($T2 *)value", "cast"], ["sizeof(int)", "sizeof"],
+  ["sizeof($T1)", "sizeof"], ["text,s8", "identifier"], ["size,x", "identifier"], ["data,[size]", "identifier"],
+  ["data,[size]sub", "identifier"],
+];
+for (const [text, kind] of validExpressions) {
+  test(`expression accepts ${text}`, () => assert.equal(parseExpression(text).expression.kind, kind));
+}
+
+test("qualified enums, named views and additional scalar formats", () => {
+  assert.deepEqual(parseExpression("::demo::Mode::Idle,en"), {
+    expression: { kind: "enumerator", scope: "demo::Mode", name: "Idle" }, format: "en",
+  });
+  assert.deepEqual(parseExpression("result,view(child-detail)na"), {
+    expression: { kind: "identifier", name: "result" }, view: "child-detail", format: "na",
+  });
+  assert.deepEqual(parseExpression("text,[n]s32b"), {
+    expression: { kind: "identifier", name: "text" }, length: { kind: "identifier", name: "n" }, format: "s32b",
+  });
+  assert.equal(parseExpression("x,Hb").format, "Xb");
+});
+
+const invalidExpressions = [
+  "", "a=", "a += 1", "x; import os", "a.b()", "a()", "f(x, y)", "a[", "a[]", "a]", "a.", "a->",
+  "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2", '"text"', "a::", "sizeof(value)",
+  "sizeof(int", "sizeof int", "(double)x", "(struct Type*)p", "(Thing)p", "a ? b", "a ? b :", "x,,x", "x,view()", "x,view(two words)", "x,view(sample),",
+  "x,view(sample)nd", "x,[0]x", "a,[3", "$i", "$T1", "$foo", "a,b,c", "z@", "(a", "a +", "x ** 2 +",
+  "a" + "+a".repeat(130),
+];
+for (const text of invalidExpressions) {
+  test(`expression rejects ${text.slice(0, 45)}`, () => assert.throws(() => parseExpression(text)));
+}
+
+test("operator binding, lazy ternary association and index scope", () => {
+  const { expression } = parseExpression("a+b*c==d||e");
+  assert.equal(expression.operator, "||");
+  assert.equal(expression.left.operator, "==");
+  assert.equal(expression.left.left.operator, "+");
+  assert.equal(expression.left.left.right.operator, "*");
+  assert.equal(parseExpression("a?b:c?d:e").expression.no.kind, "conditional");
+  assert.equal(parseExpression("values[$i]", true).expression.index.name, "$i");
+});
+
+for (const [text, parts] of [["", []], ["plain", ["plain"]], ["{{value}}", ["{value}"]],
+  ["{n}tail", [{ expression: { kind: "identifier", name: "n" } }, "tail"]],
+  ["{{{n,x}}}", ["{", { expression: { kind: "identifier", name: "n" }, format: "x" }, "}"]]]) {
+  test(`display template ${JSON.stringify(text)}`, () => assert.deepEqual(parseDisplay(text), parts));
+}
+for (const text of ["{", "}", "{x,nd}", "prefix{x", "bad}tail", "{x,}"]) {
+  test(`invalid display template ${JSON.stringify(text)}`, () => assert.throws(() => parseDisplay(text)));
+}
+
+const cases = [
+  [`<AutoVisualizer/>`, "NV_ROOT"],
+  [`<AutoVisualizer xmlns="wrong"/>`, "NV_ROOT"],
+  [`<wrong xmlns="${uri}"/>`, "NV_ROOT"],
+  [`<AutoVisualizer xmlns="${uri}" Foo="1"/>`, "NV_ATTRIBUTE"],
+  [document("random text"), "NV_STRUCTURE"],
+  [document("<Unknown/>"), "NV_ELEMENT"],
+  [document(`<Type xmlns="wrong" Name="Probe"/>`), "NV_ELEMENT"],
+  [document(`<Type Name="Probe"><Other/></Type>`), "NV_ELEMENT"],
+  [document(type(display("ok", 'Optional="maybe"'))), "NV_ATTRIBUTE_VALUE"],
+  [document(type(display("ok"), "Probe", 'Inheritable="true"')), "NV_INHERITANCE"],
+  [document(type(display("ok"), "Probe", 'Priority="Urgent"')), "NV_PRIORITY"],
+  [document(type(display("&unknown;"))), "NV_XML"],
+  [document(type(display("<NotText/>"))), "NV_STRUCTURE"],
+  [document(type(display("unmatched }"))), "NV_DISPLAY"],
+  [document(type(display("{call()}"))), "NV_UNSUPPORTED_CALL"],
+  [document(type(display("{x,view()}"))), "NV_VIEW"],
+  [document(type(expand(item("x", 'Name="{dynamic}"')))), "NV_ITEM_NAME"],
+  [document(type(expand(item("n", "")))), "NV_ITEM_NAME"],
+  [document(type(expand(item("n,x")))), "NV_FORMAT"],
+  [document(type("<StringView>text,na</StringView>")), "NV_FORMAT"],
+  [document(type(expand("<Unknown/>"))), "NV_ELEMENT"],
+  [document(type(expand("<ArrayItems/>"))), "NV_STRUCTURE"],
+  [document(type(expand("<ArrayItems><Size>1</Size><ValuePointer>p</ValuePointer><ValuePointer>q</ValuePointer></ArrayItems>"))), "NV_STRUCTURE"],
+  [document(type(expand("<LinkedListItems><Size>1</Size></LinkedListItems>"))), "NV_STRUCTURE"],
+  [document(type(expand("<TreeItems><HeadPointer>p</HeadPointer><LeftPointer>l</LeftPointer><ValueNode>n</ValueNode></TreeItems>"))), "NV_STRUCTURE"],
+  [document(type(expand("<ExpandedItem>p,x</ExpandedItem>"))), "NV_FORMAT"],
+  [document(type(expand("") + expand(""))), "NV_STRUCTURE"],
+  [document(type("")), "NV_STRUCTURE"],
+  [document(type(display("value"), "")), "NV_TYPE_PATTERN"],
+  [document(type(display("value"), "A&lt;*&gt;()")), "NV_TYPE_PATTERN"],
+  [document(type(display("value"), "A&lt;")), "NV_TYPE_PATTERN"],
+  [document(type(display("value"), "A&lt;,&gt;")), "NV_TYPE_PATTERN"],
+  ["<!DOCTYPE AutoVisualizer>" + document(), "NV_DOCTYPE"],
+  [`<!DOCTYPE AutoVisualizer [<!ENTITY payload SYSTEM "file:///tmp/secret">]>` + document("&payload;"), "NV_DOCTYPE"],
+  [document("<".repeat(2)), "NV_XML"],
+  [document("<a>".repeat(129) + "</a>".repeat(129)), "NV_XML_LIMIT"],
+];
+for (const [index, [xml, expected]] of cases.entries()) {
+  test(`XML diagnostic ${index + 1} ${expected}`, () => {
+    const result = transpile(source(xml), "gdb");
+    assert.equal(result.status, "failure");
+    assert.equal(result.code, null);
+    assert.ok(result.diagnostics.some((entry) => entry.code === expected && entry.line >= 1 && entry.source === "fixture.natvis"));
+  });
+}
+
+test("data stays in source order with line positions, BOM, CRLF, prefixes and XML entities", () => {
+  const first = '\ufeff' + `<nv:AutoVisualizer xmlns:nv="${uri}">\r\n  <nv:Type\r\n Name="A"><nv:DisplayString><![CDATA[{a > 2}]]></nv:DisplayString></nv:Type>\r\n</nv:AutoVisualizer>`;
+  const second = document(type(display("{x &amp; 2}"), "B"));
+  const result = generateLldb(parseNatvis([...source(first, "A.natvis"), ...source(second, "B.natvis")]));
+  assert.equal(result.status, "success");
+  assert.deepEqual(result.coverage.rules.map(({ id, line }) => [id, line]), [["s1:t1", 2], ["s2:t1", 2]]);
+});
+
+test("strict failure and partial exclusion retain rule diagnostics for each backend", () => {
+  const xml = type(display("okay"), "One") + type(display("{forbidden()}"), "Two");
+  for (const target of ["gdb", "lldb"]) {
+    const strict = generate(xml, {}, target);
+    const partial = generate(xml, { mode: "partial" }, target);
+    assert.equal(strict.status, "failure");
+    assert.equal(partial.status, "partial");
+    assert.deepEqual(partial.coverage.rules.map((rule) => rule.status), ["accepted", "skipped"]);
+    assert.deepEqual(JSON.parse(JSON.stringify(partial.coverage)), partial.coverage);
+    assert.ok(!partial.code.includes("forbidden"));
+  }
+});
+
+test("a skipped overlap and an expansion dependency require skipping related rules", () => {
+  const xml = [
+    type(display("wildcard"), "Shape&lt;*&gt;"),
+    type(display("{bad()}") + expand(""), "Shape&lt;int&gt;"),
+    type(expand("<ExpandedItem>child</ExpandedItem>"), "Wrapper"),
+    type(expand("<ExpandedItem>child,nd</ExpandedItem>"), "RawWrapper"),
+    type(display("independent"), "Unrelated"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "skipped", "accepted", "accepted"]);
+  assert.ok(result.diagnostics.some((diagnostic) => diagnostic.code === "NV_DEPENDENCY"));
+});
+
+test("malformed documents cannot succeed in partial mode", () => {
+  assert.equal(transpile([...source(document(type(display("ok")))), ...source("<a", "bad")], "gdb", { mode: "partial" }).status, "failure");
+  assert.equal(generate(type(display("x"), "A&lt;") + type(display("okay")), { mode: "partial" }).status, "failure");
+  assert.equal(generate(type(display("{bad()}")), { mode: "partial" }).status, "failure");
+  assert.equal(generate("", { mode: "partial" }).status, "success");
+  assert.equal(transpile([], "gdb").status, "success");
+});
+
+for (const [name, value] of [["mode", "unknown"], ["maxChildren", 0],
+  ["maxChildren", 100_001], ["maxTraversalSteps", Infinity], ["maxTraversalSteps", 0.5],
+  ["maxStringBytes", NaN], ["maxDepth", -1], ["maxDepth", "1"]]) {
+  test(`validates ${name}=${value}`, () => {
+    const result = generate(type(display("ok")), { [name]: value });
+    assert.equal(result.status, "failure");
+    assert.ok(result.diagnostics.some((entry) => entry.code === "NV_OPTIONS"));
+  });
+}
+
+test("overlapping exact rules fail and disjoint nested patterns stay independent", () => {
+  const duplicate = generate(type(display("one")) + type(display("two")), { mode: "partial" });
+  assert.equal(duplicate.status, "failure");
+  assert.equal(duplicate.diagnostics.filter((item) => item.code === "NV_TYPE_CONFLICT").length, 2);
+  const a = parseTypePattern("demo :: Outer< std :: Inner< * > , 0 >");
+  const b = parseTypePattern("demo::Outer<std::Inner<demo::A<int,float>>,0>");
+  assert.equal(exact(a), false);
+  assert.equal(exact(b), true);
+  assert.equal(overlaps(a, b), true);
+  assert.equal(overlaps(a, parseTypePattern("demo::Outer<std::Inner<int>,1>")), false);
+  const regex = new RegExp(`^${typeRegex(a, 6)}$`);
+  assert.match("demo::Outer<std::Inner<demo::A<int, float> >,0>", regex);
+  assert.doesNotMatch("demo::Outer<std::Inner<demo::A<int>,0>,1>", regex);
+});
+
+for (const [pattern, value, expected] of [
+  ["A<int>", "A<int >", true], ["A<*>", "A<a,b>", true],
+  ["A<*,int>", "A<other::Box<int,float>, int>", true], ["A<*, int>", "A<a, b, int>", false],
+  ["A<*, int>", "A<a, float>", false], ["B<-2>", "B<2>", false], ["B<-2>", "B< -2 >", true],
+  ["Outer<*>::Inner", "Outer<int>::Inner", true], ["Outer<*>::Inner", "Outer<int>::Other", false],
+  ["A<>", "A<>", true], ["A<>", "A<int>", false], ["A<int [0],*>", "A<int[0],float>", true],
+  ["A<int*>", "A<int * >", true], ["A<unsigned int>", "A<unsigned    int>", true],
+  ["A<X<Y<*>>,Z>", "A<X<Y<a>>,Z>", true], ["A<X<Y<*>>,Z>", "A<X<Y<a>,Z>", false],
+]) {
+  test(`type pattern ${pattern} on ${value}`, () => {
+    assert.equal(new RegExp(`^${typeRegex(parseTypePattern(pattern), 6)}$`).test(value), expected);
+  });
+}
+
+test("reused frontend results and backend calls are deterministic", () => {
+  const parsed = parseNatvis(source(document(type(display('café 😀 {{x}} &quot; \\ {x &lt; 3}') + expand(item("x"))))));
+  const before = JSON.stringify(parsed);
+  const gdb = generateGdb(parsed);
+  const lldb = generateLldb(parsed);
+  assert.equal(gdb.status, "success");
+  assert.equal(lldb.status, "success");
+  assert.match(gdb.code, /import gdb/);
+  assert.match(lldb.code, /import lldb/);
+  assert.doesNotMatch(gdb.code + lldb.code, /\b(?:eval|exec|parse_and_eval|EvaluateExpression)\(/u);
+  assert.doesNotMatch(gdb.code + lldb.code, /fixture\.natvis/u);
+  assert.match(gdb.code, /\\U0001f600/u);
+  assert.deepEqual(lldb, generateLldb(parsed));
+  assert.deepEqual(gdb, generateGdb(parsed));
+  assert.equal(before, JSON.stringify(parsed));
+});
+
+test("compiles the full fixture using only the public API", () => {
+  const fixture = readFileSync(new URL("../fixtures/fixture.natvis", import.meta.url), "utf8");
+  for (const target of ["gdb", "lldb"]) {
+    const result = transpile(source(fixture), target, { maxChildren: 100_000 });
+    assert.equal(result.status, "success");
+    assert.match(result.code, /_tree_nodes\(head/);
+    assert.match(result.code, /_ternary\(value/);
+  }
+});
+
+test("generates typed lazy expressions, sized displays and guarded value alternatives", () => {
+  const body = display("{p,[n]s8}; {q,[n]}; {(f ? &amp;c : &amp;d)[0]}") +
+    expand("<ArrayItems Condition='ok'><Size Condition='first'>n</Size><ValuePointer Condition='first'>p</ValuePointer></ArrayItems>" +
+      "<IndexListItems><Size>n</Size><ValueNode Condition='$i &lt; n'>a[$i]</ValueNode></IndexListItems>" +
+      "<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer><ValueNode>this</ValueNode></LinkedListItems>" +
+      item("f ? (p[0] ? (long)c : (long)d) : sizeof(long)"));
+  const result = generate(type(body));
+  assert.equal(result.status, "success");
+  assert.match(result.code, /_conditional_type\(value/);
+  assert.match(result.code, /_index_type|_pointer_type/);
+});
+
+test("invalid JavaScript options receive diagnostics", () => {
+  for (const options of [null, [], "partial", { maxChild: 5 }]) {
+    const result = generate(type(display("ok")), options);
+    assert.equal(result.status, "failure");
+    assert.equal(result.diagnostics[0].code, "NV_OPTIONS");
+  }
+});
+
+test("partial mode excludes overlaps with an invalid AlternativeType construct", () => {
+  const options = { mode: "partial" };
+  const result = generate(type('<AlternativeType Name="Alias" Version="new"/>' + display("value"), "Original") +
+    type(display("alias"), "Alias") + type(display("other"), "Other"), options);
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
+});
+
+test("Priority is scoped by source ordinal even when logical names agree", () => {
+  const first = document(type(display("first"), "Probe", 'Priority="High"'));
+  const second = document(type(display("second"), "Probe", 'Priority="Low"'));
+  const result = transpile([...source(first), ...source(second)], "gdb");
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({ code }) => code === "NV_TYPE_CONFLICT"));
+});
+
+test("a conflict disables all overlapping lower-priority rules in partial mode", () => {
+  const result = generate(type(display("first"), "Probe", 'Priority="High"') +
+    type(display("{bad()}"), "Probe", 'Priority="Medium"') +
+    type(display("third"), "Probe", 'Priority="Low"') +
+    type(display("okay"), "Other"), { mode: "partial" });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "skipped", "accepted"]);
+});
+
+test("optional expression syntax still requires a supported grammar", () => {
+  const result = generate(type(display("{do_call()}", 'Optional="true"')));
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({code}) => code === "NV_UNSUPPORTED_CALL"));
+});
+
+test("local intrinsic definitions are generated as Python functions and resolved at compile time", () => {
+  const intrinsic = '<Intrinsic Name="get" Expression="value"/>' +
+    '<Intrinsic Name="get" Expression="future" Optional="true"/>' +
+    '<Intrinsic Name="twice" Expression="this-&gt;get() * 2"/>';
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(type(intrinsic + display("{twice()}")), undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /def _intrinsic_s1_t1_0\(value\):/);
+    assert.match(result.code, /_format\(value, _intrinsic_s1_t1_1\(value\)/);
+    assert.doesNotMatch(result.code, /\b(?:eval|exec|parse_and_eval|EvaluateExpression)\(/u);
+  }
+});
+
+for (const [declarations, body, expected] of [
+  ['<Intrinsic Name="self" Expression="self()"/>', "{self()}", "NV_INTRINSIC_RECURSION"],
+  ['<Intrinsic Name="one" Expression="two()"/><Intrinsic Name="two" Expression="one()"/>', "{one()}", "NV_INTRINSIC_RECURSION"],
+  ['<Intrinsic Name="get" Expression="value"/>', "{get(1)}", "NV_UNSUPPORTED_CALL"],
+  ['<Intrinsic Name="get" Expression="value"/>', "{ptr-&gt;get()}", "NV_UNSUPPORTED_CALL"],
+  ['<Intrinsic Name="bad" Expression="inferior()"/>', "{bad()}", "NV_UNSUPPORTED_CALL"],
+  ['<Intrinsic Name="get" Expression="arg"><Parameter Type="int" Name="arg"/></Intrinsic>', "{get()}", "NV_ELEMENT"],
+  ['<Intrinsic Name="invalid-name" Expression="1"/>', "test", "NV_INTRINSIC"],
+  ['<Intrinsic Name="get" Id="10"/>', "test", "NV_ATTRIBUTE"],
+]) {
+  test("rejects unsafe or unsupported intrinsic " + declarations, () => {
+    const result = generate(type(declarations + display(body)));
+    assert.equal(result.status, "failure");
+    assert.ok(result.diagnostics.some(({ code }) => code === expected));
+  });
+}
+
+test("intrinsic graph expansion has a static work limit", () => {
+  const declarations = '<Intrinsic Name="f0" Expression="1"/>' + Array.from({ length: 10 }, (_, n) =>
+    '<Intrinsic Name="f' + (n + 1) + '" Expression="f' + n + '() + f' + n + '()"/>').join("");
+  const result = generate(type(declarations + display("{f10()}")));
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({ code }) => code === "NV_INTRINSIC_LIMIT"));
+});
+
+test("rules with disjoint named views share a type without masking each other", () => {
+  const xml = type(display("default"), "Wrapper", 'ExcludeView="debug;print"') +
+    type(display("debug"), "Wrapper", 'IncludeView="debug"');
+  const result = generate(xml, { view: "debug" });
+  assert.equal(result.status, "success");
+  assert.equal(result.coverage.limits.view, "debug");
+  assert.match(result.code, /_DEFAULT_VIEW = "debug"/);
+  assert.match(result.code, /lambda view: view in \("debug",\)/);
+});
+test("overlapping named view filters are still conflicts and malformed filters fail", () => {
+  const a = type(display("a"), "Same", 'IncludeView="a;b"');
+  const b = type(display("b"), "Same", 'IncludeView="b;c"');
+  assert.ok(generate(a + b).diagnostics.some(({ code }) => code === "NV_TYPE_CONFLICT"));
+  assert.ok(generate(type(display("a"), "Same", 'IncludeView="x;"')).diagnostics.some(({ code }) => code === "NV_VIEW"));
+  assert.ok(generate(a, { view: "two words" }).diagnostics.some(({ code }) => code === "NV_OPTIONS"));
+});
+test("named views are supported on summary and flattened expansions", () => {
+  const xml = type(display("{child,view(compact)}") + expand("<ExpandedItem>child,view(compact)</ExpandedItem>"));
+  const result = generate(xml);
+  assert.equal(result.status, "success");
+  assert.match(result.code, /_nested_summary\(.*"compact"/);
+  assert.match(result.code, /yield from _expanded\(.*"compact"/);
+  const wrongPlace = generate(type(expand(item("child,view(compact)"))));
+  assert.ok(wrongPlace.diagnostics.some(({ code }) => code === "NV_VIEW"));
+});
+test("template partial specializations have precedence over an enclosing wildcard", () => {
+  const specific = type(display("specific"), "Outer&lt;short,*&gt;");
+  const general = type(display("general"), "Outer&lt;*&gt;");
+  assert.equal(generate(general + specific).status, "success");
+  const incomparable = type(display("another"), "Outer&lt;*,short&gt;");
+  assert.equal(generate(specific + incomparable).status, "failure");
+});
+const custom = (text, attrs = "") => type(expand('<CustomListItems ' + attrs + '>' + text + '</CustomListItems>'));
+for (const [text, attrs, diagnostic] of [
+  ['<Exec>i = 10</Exec>', '', "NV_CUSTOM_LIST"],
+  ['<Variable Name="i" InitialValue="0"/><Exec>object.field = i</Exec>', '', "NV_CUSTOM_LIST"],
+  ['<Variable Name="i" InitialValue="0"/><Exec>i = field = 5</Exec>', '', "NV_EXPRESSION"],
+  ['<Variable Name="i" InitialValue="0"/><Variable Name="p" InitialValue="&amp;i"/>', '', "NV_LOCAL_ADDRESS"],
+  ['<Break/>', '', "NV_CUSTOM_LIST"],
+  ['<Else><Item>1</Item></Else>', '', "NV_CUSTOM_LIST"],
+  ['<If><Item>1</Item></If>', '', "NV_CUSTOM_LIST"],
+  ['<Variable Name="v" InitialValue="0"/><Variable Name="v" InitialValue="1"/>', '', "NV_CUSTOM_LIST"],
+  ['<Size>1</Size><Variable Name="v" InitialValue="2"/>', '', "NV_CUSTOM_LIST"],
+  ['<Size>1</Size><Size>2</Size>', '', "NV_CUSTOM_LIST"],
+  ['<Loop><Item>1</Item></Loop>', 'MaxItemsPerView="0"', "NV_CUSTOM_LIST"],
+  ['<Loop><Continue/></Loop>', '', "NV_ELEMENT"],
+]) {
+  test("custom expansion rejects " + text.slice(0, 50), () => {
+    const result = generate(custom(text, attrs));
+    assert.equal(result.status, "failure");
+    assert.ok(result.diagnostics.some(({ code }) => code === diagnostic), JSON.stringify(result.diagnostics));
+  });
+}
+test("custom expansion emits structured flow and only local assignment", () => {
+  const result = generate(custom('<Variable Name="i" InitialValue="0"/><Loop Condition="i &lt; 5">' +
+    '<If Condition="i == 1"><Break/></If><Elseif Condition="i == 2"><Exec>i += 1</Exec></Elseif>' +
+    '<Else><Item Name="i-{i}">i</Item><Exec>i++</Exec></Else></Loop>'));
+  assert.equal(result.status, "success");
+  assert.match(result.code, /while _truth/);
+  assert.match(result.code, /_locals\[0\] = _assign_local/);
+  assert.match(result.code, /yield "i-" \+ _format/);
+  assert.doesNotMatch(result.code, /\b(?:exec|eval|set_value|SetValueFromCString)\(/u);
+});
+
+test("string view is emitted as a text projection and validated independently", () => {
+  const xml = type(display("regular") + "<StringView>text,[length]s8</StringView>");
+  const result = generate(xml, { stringView: true }, "lldb");
+  assert.equal(result.status, "success");
+  assert.match(result.code, /_STRING_VIEW = True/);
+  assert.match(result.code, /"s8b", _integer/);
+  assert.ok(generate(xml, { stringView: "yes" }).diagnostics.some(({ code }) => code === "NV_OPTIONS"));
+});

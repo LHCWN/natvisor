@@ -1,0 +1,518 @@
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
+import { exact, patternSpecificity, typeRegex } from "../frontend/types.js";
+import { patterns } from "../semantics.js";
+import { Python, literal } from "./python.js";
+import { collections } from "./collections.js";
+import { scalars } from "./scalars.js";
+import { gdbImports, gdbRegistration, gdbValues } from "./gdb/runtime.js";
+import { lldbImports, lldbRegistration, lldbValues } from "./lldb/runtime.js";
+
+function lower(expr: Expression, value: string, owner: string): string {
+  switch (expr.kind) {
+    case "intrinsic": return expr.binding + "(" + value + ")";
+    case "local": return "_locals[" + expr.slot + "]";
+    case "enumerator":
+      return "_enumerator(" + [owner, literal(expr.scope), literal(expr.name)].join(", ") + ")";
+    case "identifier":
+      if (expr.name === "this") return `_address_of(${value})`;
+      if (expr.name === "$i") return `_make_int(${owner}, i, _named_type(${owner}, "int"))`;
+      if (expr.name === "nullptr") return `_make(${owner}, _named_type(${owner}, "void *"), 0)`;
+      return `_member(${value}, ${literal(expr.name)})`;
+    case "integer": return `_constant(${owner}, ${literal(expr.text)})`;
+    case "bool": return `_boolean(${owner}, ${expr.value ? "True" : "False"})`;
+    case "member": {
+      const base = lower(expr.object, value, owner);
+      return `_member(${expr.indirect ? `_deref(${base})` : base}, ${literal(expr.name)})`;
+    }
+    case "index": return `_index(${lower(expr.object, value, owner)}, _integer(${lower(expr.index, value, owner)}))`;
+    case "cast": return `_cast(${owner}, ${literal(expr.type)}, ${lower(expr.object, value, owner)})`;
+    case "sizeof": return `_sizeof(${owner}, ${literal(expr.type)})`;
+    case "unary":
+      if (expr.operator === "*" && expr.object.kind === "identifier" && expr.object.name === "this") return value;
+      return `_unary(${owner}, ${literal(expr.operator)}, ${lower(expr.object, value, owner)})`;
+    case "binary": {
+      const left = lower(expr.left, value, owner);
+      const right = lower(expr.right, value, owner);
+      if (expr.operator === "&&" || expr.operator === "||") {
+        return `_boolean(${owner}, _truth(${left}) ${expr.operator === "&&" ? "and" : "or"} _truth(${right}))`;
+      }
+      return `_binary(${owner}, ${literal(expr.operator)}, ${left}, ${right})`;
+    }
+    case "conditional":
+      return `_ternary(${owner}, _truth(${lower(expr.condition, value, owner)}), ` +
+        `lambda: ${lower(expr.yes, value, owner)}, lambda: ${lower(expr.no, value, owner)}, ` +
+        `${expressionType(expr.yes, "_layout_type(" + value + ")", owner)}, ${expressionType(expr.no, "_layout_type(" + value + ")", owner)})`;
+    default: {
+      const impossible: never = expr;
+      throw new Error(`Unexpected expression ${String(impossible)}`);
+    }
+  }
+}
+
+// Type queries preserve lazy value reads in a conditional expression and
+// validate a candidate against debug metadata before selecting it.
+function expressionType(expr: Expression, layout: string, owner: string): string {
+  const nested = (expression: Expression) => expressionType(expression, layout, owner);
+  switch (expr.kind) {
+    case "intrinsic": return expr.binding + "_type(" + owner + ")";
+    case "local": return "_local_layout(_locals[" + expr.slot + "])";
+    case "enumerator":
+      return "_enum_constant(" + [owner, literal(expr.scope), literal(expr.name)].join(", ") + ")[0]";
+    case "identifier":
+      if (expr.name === "this") return "_pointer_type(" + layout + ")";
+      if (expr.name === "$i") return "_named_type(" + owner + ', "int")';
+      if (expr.name === "nullptr") return "_named_type(" + owner + ', "void *")';
+      return "_member_type(" + layout + ", " + literal(expr.name) + ")";
+    case "integer": return "_constant_type(" + owner + ", " + literal(expr.text) + ")[0]";
+    case "bool": return "_named_type(" + owner + ', "bool")';
+    case "member": {
+      const base = nested(expr.object);
+      return "_member_type(" + (expr.indirect ? "_pointer_layout(" + base + ")" : base) + ", " + literal(expr.name) + ")";
+    }
+    case "index": return "_indexed_type(" + nested(expr.object) + ", " + nested(expr.index) + ")";
+    case "cast": return "_cast_type(" + owner + ", " + literal(expr.type) + ", " + nested(expr.object) + ")";
+    case "sizeof": return "_sizeof_type(" + owner + ", " + literal(expr.type) + ")";
+    case "unary": {
+      const type = nested(expr.object);
+      if (expr.operator === "*") return "_pointer_layout(" + type + ")";
+      if (expr.operator === "&") return "_pointer_type(" + type + ")";
+      if (expr.operator === "!") return "_logical_type(" + owner + ", " + type + ")";
+      return "_promote(" + owner + ", " + type + ")";
+    }
+    case "binary":
+      return "_binary_type(" + [owner, literal(expr.operator), nested(expr.left), nested(expr.right)].join(", ") + ")";
+    case "conditional":
+      return "_conditional_type(" + [owner, nested(expr.condition), nested(expr.yes), nested(expr.no)].join(", ") + ")";
+    default: {
+      const impossible: never = expr;
+      throw new Error("Unexpected expression " + String(impossible));
+    }
+  }
+}
+
+const rootLayout = "_layout_type(value)";
+function typeQuery(expr: Expression, layout = rootLayout): string {
+  return expressionType(expr, layout, "value");
+}
+
+function conditionCheck(expr: Expression, layout = rootLayout): string {
+  return "_logical_type(value, " + typeQuery(expr, layout) + ")";
+}
+
+function displayChecks(parts: readonly DisplayPart[]): string[] {
+  return parts.flatMap((part) => typeof part === "string" ? [] : [
+    typeQuery(part.expression), ...(part.length ? ["_int_type(" + typeQuery(part.length) + ")"] : []),
+  ]);
+}
+
+function renderParts(parts: readonly DisplayPart[]): string {
+  const rendered = parts.map((part) => {
+    if (typeof part === "string") return literal(part);
+    const value = expression(part.expression);
+    const view = part.view ? literal(part.view) : "view";
+    if (part.view || part.format === "na") {
+      return "_nested_summary(" + [value, view, "depth", part.format === "na" ? "False" : "True"].join(", ") + ")";
+    }
+    const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
+    return "_format(" + ["value", value, literal(part.format ?? ""), length, view, "depth"].join(", ") + ")";
+  });
+  return rendered.join(" + ") || '""';
+}
+
+function candidateChecks(candidate: Candidate<Expression>, kind?: "size" | "pointer"): string[] {
+  const type = typeQuery(candidate.value);
+  return [kind === "size" ? "_int_type(" + type + ")" : kind === "pointer" ? "_pointer_layout(" + type + ")" : type];
+}
+
+function viewCondition(filter: ViewFilter): string | undefined {
+  const tuple = (values: readonly string[]) => "(" + values.map((item) => literal(item) + ",").join(" ") + ")";
+  const tests: string[] = [];
+  if (filter.includeViews) tests.push("view in " + tuple(filter.includeViews));
+  if (filter.excludeViews) tests.push("view not in " + tuple(filter.excludeViews));
+  return tests.length ? tests.join(" and ") : undefined;
+}
+
+function canSkip(item: Guard): boolean {
+  return Boolean(item.condition || item.optional || item.includeViews || item.excludeViews);
+}
+
+function requiredChecks(item: Guard, valueChecks: readonly string[]): string[] {
+  if (item.optional) return [];
+  const checks = [...(item.condition ? [conditionCheck(item.condition)] : []), ...valueChecks];
+  const visible = viewCondition(item);
+  return visible ? checks.map((check) => "(" + check + " if " + visible + " else None)") : checks;
+}
+
+function expansionChecks(item: Expansion): string[] {
+  switch (item.kind) {
+    case "custom":
+      return [item.binding + "_layout(value, view)"];
+    case "item":
+    case "expanded":
+      return [typeQuery(item.value)];
+    case "array":
+    case "index":
+      return [
+        ...item.sizes.flatMap((entry) => requiredChecks(entry, candidateChecks(entry, "size"))),
+        ...item.values.flatMap((entry) => requiredChecks(entry, candidateChecks(entry, item.kind === "array" ? "pointer" : undefined))),
+      ];
+    case "list":
+    case "tree": {
+      const layout = "_pointer_layout(" + typeQuery(item.head) + ")";
+      return [
+        ...(item.size ? ["_int_type(" + typeQuery(item.size) + ")"] : []),
+        "_pointer_layout(" + typeQuery(item.next, layout) + ")", typeQuery(item.value, layout),
+        ...(item.right ? ["_pointer_layout(" + typeQuery(item.right, layout) + ")"] : []),
+        ...(item.nodeCondition ? [conditionCheck(item.nodeCondition, layout)] : []),
+      ];
+    }
+  }
+}
+
+function expression(expr: Expression): string {
+  return lower(expr, "value", "value");
+}
+
+function guardConditions(item: Guard, checks: () => readonly string[]): string[] {
+  const conditions: string[] = [];
+  const visible = viewCondition(item);
+  if (visible) conditions.push(visible);
+  if (item.optional) {
+    const metadata = [...(item.condition ? [conditionCheck(item.condition)] : []), ...checks()];
+    if (metadata.length) conditions.push("_has_layout(lambda: (" + metadata.join(", ") + ",))");
+  }
+  if (item.condition) conditions.push("_truth(" + expression(item.condition) + ")");
+  return conditions;
+}
+
+function guarded(out: Python, item: Guard, checks: () => readonly string[], body: () => void): void {
+  const conditions = guardConditions(item, checks);
+  if (conditions.length) out.block("if " + conditions.join(" and "), body);
+  else body();
+}
+
+function candidates(out: Python, name: string, list: readonly Candidate<Expression>[], kind: "size" | "pointer" | "index"): void {
+  out.block("def " + name + "(" + (kind === "index" ? "i" : "") + ")", () => {
+    for (const entry of list) {
+      guarded(out, entry, () => candidateChecks(entry, kind === "index" ? undefined : kind), () => {
+        out.line("return " + expression(entry.value));
+      });
+    }
+    if (list.every(canSkip)) out.line("return None");
+  });
+}
+
+function statementChecks(statement: CustomStatement): string[] {
+  switch (statement.kind) {
+    case "exec":
+      return ["_assignment_type(_local_layout(_locals[" + statement.slot + "]), " + typeQuery(statement.value) + ")"];
+    case "yield":
+      return [typeQuery(statement.value), ...displayChecks(statement.name ?? [])];
+    case "loop":
+      return customChecks(statement.statements);
+    case "branch":
+      return statement.choices.flatMap((choice) => requiredChecks(choice, customChecks(choice.statements)));
+    case "break":
+      return [];
+  }
+}
+
+function customChecks(statements: readonly CustomStatement[]): string[] {
+  return statements.flatMap((statement) => statement.kind === "branch"
+    ? statementChecks(statement) : requiredChecks(statement, statementChecks(statement)));
+}
+
+function spendCustomStep(out: Python): void {
+  out.line("_custom_step(budget)");
+}
+
+function emitStatements(out: Python, statements: readonly CustomStatement[]): void {
+  if (!statements.length) out.line("pass");
+  for (const statement of statements) {
+    spendCustomStep(out);
+    switch (statement.kind) {
+      case "branch":
+        for (const [index, branch] of statement.choices.entries()) {
+          const condition = guardConditions(branch, () => customChecks(branch.statements));
+          out.block((index ? "elif " : "if ") + (condition.join(" and ") || "True"), () => {
+            emitStatements(out, branch.statements);
+          });
+        }
+        break;
+      case "loop": {
+        const condition = guardConditions(statement, () => statementChecks(statement));
+        out.block("while " + (condition.join(" and ") || "True"), () => {
+          // A loop with no emitted children still consumes the step budget.
+          spendCustomStep(out);
+          emitStatements(out, statement.statements);
+        });
+        break;
+      }
+      case "exec":
+        guarded(out, statement, () => statementChecks(statement), () => {
+          const slot = "_locals[" + statement.slot + "]";
+          out.line(slot + " = _assign_local(value, " + slot + ", " + expression(statement.value) + ")");
+        });
+        break;
+      case "yield":
+        guarded(out, statement, () => statementChecks(statement), () => {
+          const label = statement.name ? renderParts(statement.name) : '"[" + str(emitted) + "]"';
+          out.line("yield " + label + ", " + expression(statement.value));
+          out.line("emitted += 1");
+          out.block("if emitted >= count", () => out.line("return"));
+        });
+        break;
+      case "break":
+        guarded(out, statement, () => [], () => out.line("break"));
+        break;
+    }
+  }
+}
+
+function emitCustomList(out: Python, list: CustomList): void {
+  out.block("def " + list.binding + "_layout(value, view)", () => {
+    out.line("_locals = []");
+    for (const variable of list.variables) {
+      out.line("_locals.append(_local_type(" + typeQuery(variable) + "))");
+    }
+    if (list.size) out.line("_int_type(" + typeQuery(list.size) + ")");
+    for (const check of customChecks(list.statements)) out.line(check);
+  });
+
+  out.block("def " + list.binding + "(value, view, depth, budget)", () => {
+    out.line("_locals = []");
+    for (const variable of list.variables) {
+      out.line("_locals.append(_local_initial(" + expression(variable) + "))");
+    }
+    const limits = [list.size ? "_count(" + expression(list.size) + ")" : "_MAX_CHILDREN"];
+    if (list.maxItems !== undefined) limits.push(String(Math.min(list.maxItems, 100_000)));
+    out.line("count = " + (limits.length === 1 ? limits[0] : "min(" + limits.join(", ") + ")"));
+    out.block("def items()", () => {
+      // Keep the function a generator even when the script only contains Exec.
+      out.line("yield from ()");
+      out.line("emitted = 0");
+      emitStatements(out, list.statements);
+    });
+    out.line("nodes = _Nodes(items())");
+    out.line("return count, nodes, lambda i: nodes.get(i)[0]");
+  });
+  out.line();
+}
+
+function expansion(out: Python, item: Expansion, index: number): void {
+  guarded(out, item, () => expansionChecks(item), () => {
+    switch (item.kind) {
+      case "custom":
+        out.line("yield " + item.binding + "(value, view, depth, budget)");
+        break;
+      case "item":
+        out.line(`yield (1, lambda i: (${literal(item.name)}, ${expression(item.value)}), lambda i: ${literal(item.name)})`);
+        break;
+      case "expanded":
+        out.line(`yield from _expanded(${expression(item.value)}, depth, budget, ${item.raw ? "True" : "False"}, ${item.view ? literal(item.view) : "view"})`);
+        break;
+      case "array":
+      case "index": {
+        const size = `size_${index}`;
+        const read = `value_${index}`;
+        const indexed = item.kind === "index";
+        candidates(out, size, item.sizes, "size");
+        candidates(out, read, item.values, indexed ? "index" : "pointer");
+        out.line(`size = ${size}()`);
+        out.block("if size is not None", () => {
+          out.line("count = _count(size)");
+          out.block("if count", () => {
+            if (indexed) {
+              out.block(`def read_${index}(i)`, () => {
+                out.line(`child = ${read}(i)`);
+                out.block("if child is None", () => out.line('raise _RenderError("no matching ValueNode")'));
+                out.line("return child");
+              });
+              out.line(`yield _indexed(count, read_${index})`);
+            } else {
+              out.line(`pointer = ${read}()`);
+              out.block("if pointer is not None", () => {
+                out.block('if _kind(pointer) != "pointer"', () => out.line('raise _RenderError("ValuePointer requires a pointer")'));
+                out.line("yield _indexed(count, lambda i, p=pointer: _index(p, i))");
+              });
+            }
+          });
+        });
+        break;
+      }
+      case "list":
+      case "tree": {
+        const next = `lambda node: ${lower(item.next, "node", "value")}`;
+        const read = `lambda node: ${lower(item.value, "node", "value")}`;
+        out.line(`count = ${item.size ? `_count(${expression(item.size)})` : "_MAX_CHILDREN"}`);
+        out.block("if count", () => {
+          out.line(`head = ${expression(item.head)}`);
+          if (item.kind === "tree" && item.right) {
+            const right = `lambda node: ${lower(item.right, "node", "value")}`;
+            const keep = item.nodeCondition ? `lambda node: _truth(${lower(item.nodeCondition, "node", "value")})` : "None";
+            out.line(`yield (count, _Nodes(_tree_nodes(head, ${next}, ${right}, ${read}, ${keep}, count, budget)), None)`);
+          } else {
+            out.line(`yield (count, _Nodes(_list_nodes(head, ${next}, ${read}, count, budget)), None)`);
+          }
+        });
+        break;
+      }
+      default: {
+        const impossible: never = item;
+        throw new Error(`Unexpected expansion ${String(impossible)}`);
+      }
+    }
+  });
+}
+
+function emitDisplays(out: Python, displays: readonly Display[]): void {
+  for (const display of displays) {
+    guarded(out, display, () => displayChecks(display.parts), () => {
+      out.line("return " + renderParts(display.parts));
+    });
+    if (!canSkip(display)) break;
+  }
+}
+
+function emitRule(out: Python, rule: Rule, index: number, validate: boolean): void {
+  for (const item of rule.expansion ?? []) if (item.kind === "custom") emitCustomList(out, item);
+  for (const intrinsic of rule.intrinsics) {
+    for (const typeOnly of [false, true]) {
+      const name = intrinsic.binding + (typeOnly ? "_type" : "");
+      out.block("def " + name + "(value)", () => {
+        for (const definition of intrinsic.definitions) {
+          const body = typeOnly ? typeQuery(definition.body) : expression(definition.body);
+          if (!definition.optional) {
+            out.line("return " + body);
+            return;
+          }
+          out.line("candidate = _try_layout(lambda: " + typeQuery(definition.body) + ")");
+          out.block("if candidate is not None", () => out.line("return " + (typeOnly ? "candidate" : body)));
+        }
+        out.line('raise _RenderError("no compatible intrinsic definition")');
+      });
+    }
+    out.line();
+  }
+  if (validate) {
+    out.block("def _validate_" + index + "(value, view, text)", () => {
+      const checks = [
+        ...rule.displays.flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts))),
+        ...(rule.expansion?.flatMap((item) => requiredChecks(item, expansionChecks(item))) ?? []),
+      ];
+      const stringChecks = rule.stringViews.flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
+      if (stringChecks.length) out.block("if text", () => {
+        for (const check of stringChecks) out.line(check);
+      });
+      for (const check of checks) out.line(check);
+      if (!checks.length && !stringChecks.length) out.line("pass");
+    });
+    out.line();
+  }
+  if (rule.displays.length || rule.stringViews.length) {
+    out.block("def _summary_" + index + "(value, view=_DEFAULT_VIEW, depth=0, text=False)", () => {
+      if (rule.stringViews.length) out.block("if text", () => emitDisplays(out, rule.stringViews));
+      emitDisplays(out, rule.displays);
+      if (rule.displays.every(canSkip)) out.line("return None");
+    });
+    out.line();
+  }
+  if (rule.expansion) {
+    out.block(`def _children_${index}(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
+      if (!rule.expansion?.length) out.line("yield from ()");
+      else rule.expansion.forEach((item, ordinal) => expansion(out, item, ordinal));
+    });
+    out.line();
+  }
+}
+
+function hash(text: string): string {
+  let result = 0xcbf29ce484222325n;
+  for (const character of text) {
+    result = BigInt.asUintN(64, (result ^ BigInt(character.codePointAt(0) ?? 0)) * 0x100000001b3n);
+  }
+  return result.toString(16).padStart(16, "0");
+}
+
+export function emit(
+  target: Target, rules: readonly Rule[], sources: readonly string[],
+  options: Required<GenerationOptions>, validations: ReadonlySet<string>,
+): string {
+  const header = new Python();
+  header.line("# Generated by natvisor. Python 3.9+.");
+  header.line();
+  function generate(out: Python): void {
+    const gdb = target === "gdb";
+    out.source(gdb ? gdbImports : lldbImports);
+    out.line(`_REGISTRATION = "natvisor_${hash(JSON.stringify(sources))}"`);
+    out.line(`_MAX_CHILDREN = ${options.maxChildren}`);
+    out.line(`_MAX_STEPS = ${options.maxTraversalSteps}`);
+    out.line(`_MAX_STRING_BYTES = ${options.maxStringBytes}`);
+    out.line(`_MAX_DEPTH = ${options.maxDepth}`);
+    out.line();
+    out.line("_DEFAULT_VIEW = " + literal(options.view));
+    out.line("_STRING_VIEW = " + (options.stringView ? "True" : "False"));
+    out.line();
+    out.source(scalars);
+    out.source(gdb ? gdbValues : lldbValues);
+    out.source(collections);
+    rules.forEach((rule, index) => {
+      const validate = validations.has(rule.id);
+      emitRule(out, rule, index, validate);
+      const summary = rule.displays.length || (options.stringView && rule.stringViews.length) ? "_summary_" + index : "None";
+      const children = rule.expansion ? "_children_" + index : "None";
+      const validation = validate ? "_validate_" + index : "None";
+      const visible = viewCondition(rule);
+      const filter = visible ? "lambda view: " + visible : "None";
+      out.line("_rule_" + index + " = (" + [literal(rule.id), summary, children, validation, filter].join(", ") + ")");
+      out.line();
+    });
+    const entries = rules.flatMap((rule, index) => patterns(rule).map((pattern) => ({ rule, index, pattern })));
+    entries.sort((a, b) => Number(exact(b.pattern)) - Number(exact(a.pattern)) ||
+      b.rule.priority - a.rule.priority || patternSpecificity(b.pattern) - patternSpecificity(a.pattern));
+    out.line("_RULES = (");
+    for (const { pattern, index } of entries) {
+      const regex = literal("^" + typeRegex(pattern, options.maxDepth) + "$");
+      out.line("    (re.compile(" + regex + "), _rule_" + index + "),");
+    }
+    out.line(")");
+    out.line();
+    out.source(String.raw`
+def _visible_rule(rule, view):
+    return rule[4] is None or rule[4](view)
+
+
+def _select(value, view=_DEFAULT_VIEW, text=False):
+    name = _type_name(value)
+    if name is not None:
+        excluded = set()
+        for pattern, rule in _RULES:
+            if rule[0] in excluded or not _visible_rule(rule, view) or not pattern.fullmatch(name):
+                continue
+            if rule[3] is None or _has_layout(lambda: rule[3](value, view, text)):
+                return rule
+            excluded.add(rule[0])
+    return None
+
+
+def _message(rule, error):
+    return "[natvisor " + rule + ": " + str(error) + "]"
+`);
+    out.source(gdb ? gdbRegistration : lldbRegistration);
+  }
+  if (target === "gdb") {
+    // GDB sources Python into a shared namespace. Registrations close over
+    // independent functions and limits even when several files are sourced.
+    const body = new Python();
+    generate(body);
+    header.block("def _natvisor_install()", () => {
+      for (const line of body.toString().trimEnd().split("\n")) header.line(line);
+    });
+    header.line();
+    header.line("_natvisor_install()");
+    header.line("del _natvisor_install");
+  } else {
+    generate(header);
+  }
+  return header.toString();
+}

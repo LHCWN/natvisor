@@ -1,0 +1,39 @@
+# Native Windows tests
+
+Use Windows x64, an LTS version of Node.js, PowerShell 7, and MSYS2. Install the following packages from the CLANG64 shell. They provide both debuggers and their matching Python runtime. [CLANG64 GDB](https://packages.msys2.org/packages/mingw-w64-clang-x86_64-gdb) · [CLANG64 LLDB](https://packages.msys2.org/packages/mingw-w64-clang-x86_64-lldb)
+
+```bash
+pacman -S --needed mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-gdb \
+  mingw-w64-clang-x86_64-lldb mingw-w64-clang-x86_64-python \
+  mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja
+```
+
+Use a separate UCRT64 shell for the GCC profile.
+
+```bash
+pacman -S --needed mingw-w64-ucrt-x86_64-gcc mingw-w64-ucrt-x86_64-gdb \
+  mingw-w64-ucrt-x86_64-python mingw-w64-ucrt-x86_64-cmake mingw-w64-ucrt-x86_64-ninja
+```
+
+From native PowerShell in the repository root, run the matrix.
+
+```powershell
+npm ci
+npm run test:coverage
+npm run test:consumer
+pwsh -NoProfile -File scripts/test-windows.ps1 -MsysRoot C:\msys64 -Profile CLANG64
+pwsh -NoProfile -File scripts/test-windows.ps1 -MsysRoot C:\msys64 -Profile UCRT64
+```
+
+The CLANG64 profile runs GDB and LLDB against the same PE/DWARF 4 binary. The UCRT64 profile runs GDB against the GCC binary. GitHub Actions defines both profiles. The scripts save environment versions, generated Python, debugger commands, and logs under `artifacts/windows`.
+
+For the MSVC/PDB profile, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
+
+```powershell
+$env:NATVISOR_CXX = (Get-Command cl.exe).Source
+$env:NATVISOR_LLDB = 'C:\path\to\lldb.exe'
+$env:NATVISOR_TARGETS = 'lldb'
+npm run test:debuggers -- --live
+```
+
+For the Visual Studio reference profile, add `tests/fixtures/fixture.natvis` to the project, launch the MSVC fixture, and stop in `natvisor_stop`. Use Watch to compare summaries and children with [cases.mjs](../tests/integration/cases.mjs). Record the two stops, the Visual Studio version, and the observed values. The [test report](results.md) records the current Windows and PDB status.

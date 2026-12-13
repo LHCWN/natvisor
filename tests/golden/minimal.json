@@ -1,0 +1,82 @@
+{
+  "gdb": {
+    "sha256": "417c3668bbeb613e3aefcad29a9de6b8b247601c4577024a6479110ee701c502",
+    "coverage": {
+      "schemaVersion": 1,
+      "libraryVersion": "0.3.0",
+      "target": "gdb",
+      "sources": [
+        "minimal.natvis"
+      ],
+      "rules": [
+        {
+          "id": "s1:t1",
+          "source": "minimal.natvis",
+          "line": 3,
+          "type": "Example",
+          "status": "accepted",
+          "supported": [
+            "Type",
+            "Type@Name",
+            "DisplayString",
+            "Expand",
+            "Item",
+            "Item@Name"
+          ],
+          "unsupported": [],
+          "diagnostics": []
+        }
+      ],
+      "diagnostics": [],
+      "limits": {
+        "mode": "strict",
+        "view": "",
+        "stringView": false,
+        "maxChildren": 1024,
+        "maxTraversalSteps": 4096,
+        "maxStringBytes": 4096,
+        "maxDepth": 32
+      }
+    }
+  },
+  "lldb": {
+    "sha256": "a9e13f40f308ede7bc0d5a7b9b62ddce43d3ed9202aecf95e0b83a81dfb6bbf3",
+    "coverage": {
+      "schemaVersion": 1,
+      "libraryVersion": "0.3.0",
+      "target": "lldb",
+      "sources": [
+        "minimal.natvis"
+      ],
+      "rules": [
+        {
+          "id": "s1:t1",
+          "source": "minimal.natvis",
+          "line": 3,
+          "type": "Example",
+          "status": "accepted",
+          "supported": [
+            "Type",
+            "Type@Name",
+            "DisplayString",
+            "Expand",
+            "Item",
+            "Item@Name"
+          ],
+          "unsupported": [],
+          "diagnostics": []
+        }
+      ],
+      "diagnostics": [],
+      "limits": {
+        "mode": "strict",
+        "view": "",
+        "stringView": false,
+        "maxChildren": 1024,
+        "maxTraversalSteps": 4096,
+        "maxStringBytes": 4096,
+        "maxDepth": 32
+      }
+    }
+  }
+}

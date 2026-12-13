@@ -1,0 +1,303 @@
+export const gdbImports = String.raw`
+import gdb
+import json
+import re
+
+_json_quote = lambda text: json.dumps(text, ensure_ascii=False)
+`;
+
+export const gdbValues = String.raw`
+_EXPECTED = (_RenderError, gdb.error)
+
+
+def _checked(value):
+    if value.is_optimized_out or getattr(value, "is_unavailable", False):
+        raise _RenderError("value is unavailable")
+    return value
+
+
+def _layout_type(value):
+    return value.type.strip_typedefs().unqualified()
+
+
+def _local_layout(value):
+    return value if isinstance(value, gdb.Type) else _layout_type(value)
+
+
+def _void_type(tp):
+    return tp.code == gdb.TYPE_CODE_VOID
+
+
+def _type(value):
+    return _layout_type(_checked(value))
+
+
+def _type_kind(tp):
+    code = tp.code
+    if code == gdb.TYPE_CODE_BOOL:
+        return "bool"
+    if code in (gdb.TYPE_CODE_INT, gdb.TYPE_CODE_CHAR, gdb.TYPE_CODE_ENUM):
+        return "int"
+    if code == gdb.TYPE_CODE_PTR:
+        return "pointer"
+    if code == gdb.TYPE_CODE_FLT:
+        return "float"
+    return "other"
+
+
+def _kind(value):
+    return _type_kind(_type(value))
+
+
+def _type_size(tp):
+    size = tp.sizeof
+    if not isinstance(size, int) or size < 1 or tp.code == gdb.TYPE_CODE_VOID:
+        raise _RenderError("type has no object size")
+    return size
+
+
+def _int_type(tp):
+    if _type_kind(tp) not in ("int", "bool") or tp.sizeof > 8:
+        raise _RenderError("expected an integer no wider than 64 bits")
+    if tp.code == gdb.TYPE_CODE_BOOL:
+        return tp.sizeof * 8, False, 0
+    return tp.sizeof * 8, tp.is_signed, _rank(str(tp), tp.sizeof)
+
+
+def _is_enum(tp):
+    return tp.code == gdb.TYPE_CODE_ENUM
+
+
+def _enum_type(context, name):
+    tp = gdb.lookup_type(name).strip_typedefs().unqualified()
+    if not _is_enum(tp):
+        raise _RenderError("expected enum type: " + name)
+    return tp
+
+
+def _enum_members(tp):
+    bits, signed, _ = _int_type(tp)
+    for member in tp.fields():
+        number = member.enumval % (1 << bits)
+        if signed and number >= (1 << (bits - 1)):
+            number -= 1 << bits
+        yield member.name.rsplit("::", 1)[-1], number
+
+
+def _integer(value):
+    _int_type(_type(value))
+    return int(value)
+
+
+def _float(value):
+    if _kind(value) != "float":
+        raise _RenderError("expected floating-point value")
+    return float(value)
+
+
+def _address(value):
+    if _kind(value) != "pointer":
+        raise _RenderError("expected pointer")
+    return int(value)
+
+
+def _address_of(value):
+    result = _checked(value).address
+    if result is None:
+        raise _RenderError("value has no address")
+    return result
+
+
+def _pointee(tp):
+    return tp.target().strip_typedefs().unqualified()
+
+
+def _pointer_type(tp):
+    return tp.pointer()
+
+
+def _member_type(tp, name, depth=0):
+    if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) or depth >= _MAX_DEPTH:
+        raise _RenderError("expected an aggregate type for member " + name)
+    fields = tp.fields()
+    for field in fields:
+        if field.name == name and not field.is_base_class:
+            return field.type.strip_typedefs().unqualified()
+    for field in fields:
+        if field.is_base_class or field.name is None:
+            try:
+                return _member_type(field.type.strip_typedefs(), name, depth + 1)
+            except _RenderError:
+                continue
+    raise _RenderError("unknown member " + name)
+
+
+def _index_type(tp):
+    if tp.code not in (gdb.TYPE_CODE_ARRAY, gdb.TYPE_CODE_PTR):
+        raise _RenderError("expected array or pointer type")
+    return _pointee(tp)
+
+
+def _same_pointee(a, b):
+    return _pointee(_type(a)) == _pointee(_type(b))
+
+
+def _named_type(context, name):
+    words = name.split()
+    stars = words.count("*")
+    base = " ".join(words[:len(words) - stars])
+    if base.startswith("$T"):
+        owner = _layout_type(context)
+        if owner.code == gdb.TYPE_CODE_PTR:
+            owner = _pointee(owner)
+        tp = owner.template_argument(int(base[2:]) - 1)
+        if not isinstance(tp, gdb.Type):
+            raise _RenderError("template argument is not a type")
+    elif base in ("size_t", "ptrdiff_t"):
+        tp = _size_type(context, base == "ptrdiff_t")
+    else:
+        try:
+            tp = gdb.lookup_type(base)
+        except gdb.error:
+            aliases = {"signed": "int", "unsigned": "unsigned int", "signed int": "int",
+                       "short int": "short", "long int": "long", "long long int": "long long",
+                       "signed char": "signed char", "signed short": "short", "signed long": "long",
+                       "unsigned short int": "unsigned short", "unsigned long int": "unsigned long",
+                       "unsigned long long int": "unsigned long long"}
+            tp = gdb.lookup_type(aliases.get(base, base))
+    for _ in range(stars):
+        tp = tp.pointer()
+    return tp.strip_typedefs().unqualified()
+
+
+def _size_type(context, signed=False):
+    width = _type_size(_named_type(context, "void *"))
+    for pair in reversed(_integer_types[:2]):
+        name = pair[0] if signed else pair[1]
+        tp = _named_type(context, name)
+        if tp.sizeof == width:
+            return tp
+    return _named_type(context, "long long" if signed else "unsigned long long")
+
+
+def _make(context, tp, number):
+    return gdb.Value(number).cast(tp)
+
+
+def _member(value, name):
+    if _kind(value) == "pointer":
+        raise _RenderError("member access on a pointer requires ->")
+    return _checked(value[name])
+
+
+def _deref(value):
+    if not _address(value):
+        raise _RenderError("cannot dereference null")
+    _type_size(_pointee(_type(value)))
+    return _checked(value.dereference())
+
+
+def _offset(value, count):
+    address = _address(value)
+    if not address:
+        raise _RenderError("cannot offset null pointer")
+    tp = _type(value)
+    result = address + count * _type_size(_pointee(tp))
+    if not 0 < result < (1 << (_type_size(tp) * 8)):
+        raise _RenderError("pointer arithmetic exceeds target address space")
+    return _make(value, tp, result)
+
+
+def _element_type(value):
+    tp = _type(value)
+    if tp.code == gdb.TYPE_CODE_PTR:
+        return _pointee(tp), None
+    if tp.code == gdb.TYPE_CODE_ARRAY:
+        low, high = tp.range()
+        if low != 0:
+            raise _RenderError("only zero-based arrays are supported")
+        return _pointee(tp), high + 1
+    raise _RenderError("expected an array or pointer")
+
+
+def _index(value, index):
+    _, available = _element_type(value)
+    if available is None:
+        return _deref(_offset(value, index))
+    if not 0 <= index < available:
+        raise _RenderError("array index out of range")
+    return _checked(value[index])
+
+
+def _raw_segment(value):
+    tp = _type(value)
+    if tp.code == gdb.TYPE_CODE_ARRAY:
+        _, count = _element_type(value)
+        return _indexed(count, lambda i: _index(value, i))
+    if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+        return 0, None, None
+    fields = [field for field in tp.fields() if field.name or field.is_base_class]
+    def read(index):
+        field = fields[index]
+        name = field.name or str(field.type)
+        return name, _checked(value.cast(field.type) if field.is_base_class else value[field])
+    return len(fields), read, lambda i: fields[i].name or str(fields[i].type)
+
+
+def _type_name(value):
+    tp = _layout_type(value)
+    return str(tp) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
+`;
+
+export const gdbRegistration = String.raw`
+class _Printer:
+    def __init__(self, value, rule):
+        self.value = value
+        self.rule = rule
+
+    def to_string(self):
+        try:
+            return self.rule[1](self.value, text=_STRING_VIEW) if self.rule[1] else None
+        except _EXPECTED as error:
+            return _message(self.rule[0], error)
+
+
+class _ExpandedPrinter(_Printer):
+    def children(self):
+        try:
+            for name, child in _pairs(self.rule[2], self.value):
+                if _kind(child) in ("int", "bool", "float", "pointer") and child.is_lazy:
+                    child.fetch_lazy()
+                yield name, child
+        except _EXPECTED as error:
+            gdb.write(_message(self.rule[0], error) + "\n", gdb.STDERR)
+
+
+def _lookup(value):
+    rule = _select(value, text=_STRING_VIEW)
+    if rule is None:
+        return None
+    if rule[1] is not None and rule[2] is None:
+        # GDB pretty printers with only to_string otherwise replace the raw
+        # rendering. Expose the default children alongside the summary.
+        rule = (rule[0], rule[1], lambda v, depth, budget, view=_DEFAULT_VIEW: (_raw_segment(v),))
+    return _ExpandedPrinter(value, rule) if rule[2] is not None else _Printer(value, rule)
+
+
+_lookup.name = _REGISTRATION
+
+
+def register_natvisor(objfile=None):
+    """Register on an objfile or globally when sourced as a command."""
+    printers = objfile.pretty_printers if objfile is not None else gdb.pretty_printers
+    for index, previous in enumerate(printers):
+        if getattr(previous, "_natvisor_registration", None) == _REGISTRATION:
+            printers[index] = _lookup
+            break
+    else:
+        printers.append(_lookup)
+
+
+_lookup._natvisor_registration = _REGISTRATION
+register_natvisor(gdb.current_objfile())
+`;

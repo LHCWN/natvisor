@@ -1,0 +1,201 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="Basic">
+    <DisplayString Condition="n == 0">zero</DisplayString>
+    <DisplayString>{{number={n}, n&lt;40}}</DisplayString>
+    <Expand>
+      <Item Name="number">n</Item>
+      <Item Name="literal" Condition="n &gt; 0">42</Item>
+    </Expand>
+  </Type>
+  <Type Name="Private"><DisplayString>secret={secret}</DisplayString></Type>
+  <Type Name="Pointers">
+    <DisplayString Condition="p == nullptr">nil</DisplayString>
+    <DisplayString>member={p-&gt;n}, last={*(end - 1)}</DisplayString>
+    <Expand>
+      <Item Name="delta">end - begin</Item>
+      <Item Name="second" Condition="p != nullptr">begin[1]</Item>
+      <Item Name="cast" Condition="p != nullptr">*(int*)begin</Item>
+      <Item Name="guarded">p != nullptr &amp;&amp; p-&gt;n &gt; 0</Item>
+    </Expand>
+  </Type>
+  <Type Name="Vector">
+    <DisplayString>size={size}</DisplayString>
+    <Expand>
+      <ArrayItems>
+        <Size>size</Size>
+        <ValuePointer Condition="inline_storage">&amp;buffer[0]</ValuePointer>
+        <ValuePointer>ptr</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="IndexList">
+    <DisplayString>reverse {size}</DisplayString>
+    <Expand><IndexListItems><Size>size</Size><ValueNode>values[size - $i - 1]</ValueNode></IndexListItems></Expand>
+  </Type>
+  <Type Name="List">
+    <DisplayString>list {size}</DisplayString>
+    <Expand><LinkedListItems>
+      <Size>size</Size><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer><ValueNode>value</ValueNode>
+    </LinkedListItems></Expand>
+  </Type>
+  <Type Name="Tree">
+    <DisplayString>tree</DisplayString>
+    <Expand><TreeItems>
+      <HeadPointer>root</HeadPointer><LeftPointer>left</LeftPointer><RightPointer>right</RightPointer>
+      <ValueNode Condition="!sentinel">value</ValueNode>
+    </TreeItems></Expand>
+  </Type>
+  <Type Name="demo::Box&lt;*&gt;">
+    <DisplayString>bytes={sizeof($T1)}</DisplayString>
+    <Expand><Item Name="item">item</Item></Expand>
+  </Type>
+  <Type Name="demo::Box&lt;short&gt;">
+    <DisplayString>specialized</DisplayString>
+    <Expand><Item Name="short">item</Item></Expand>
+  </Type>
+  <Type Name="demo::Pair&lt;*,*&gt;">
+    <DisplayString>pair</DisplayString>
+    <Expand><Item Name="a">a</Item><Item Name="b">b</Item></Expand>
+  </Type>
+  <Type Name="demo::Pair&lt;short,*&gt;">
+    <DisplayString>partial specialization</DisplayString>
+    <Expand><Item Name="shortA">a</Item></Expand>
+  </Type>
+  <Type Name="Expr">
+    <DisplayString>quotient={x/y}; remainder={x%y}; hex={x,x}; compare={x &lt; u}</DisplayString>
+    <Expand>
+      <Item Name="small">small + y</Item>
+      <Item Name="wide">wide + 1ULL</Item>
+      <Item Name="d">x / y</Item>
+      <Item Name="r">x % y</Item>
+      <Item Name="lazy">false ? x / 0 : 13</Item>
+      <Item Name="conditional unsigned">true ? x : u</Item>
+      <Item Name="or">true || x / 0</Item>
+      <Item Name="and">false &amp;&amp; x / 0</Item>
+      <Item Name="narrow">(unsigned char)x</Item>
+      <Item Name="literal">0xffffffffffffffff</Item>
+      <Item Name="shift">1u &lt;&lt; 31</Item>
+    </Expand>
+  </Type>
+  <Type Name="Numeric"><DisplayString>float={real,g}, flag={flag,d}</DisplayString></Type>
+  <Type Name="Empty"><DisplayString>empty expansion</DisplayString><Expand/></Type>
+  <Type Name="Wrapper"><DisplayString>wrapper</DisplayString><Expand><ExpandedItem>item</ExpandedItem></Expand></Type>
+  <Type Name="RawWrapper"><DisplayString>raw wrapper</DisplayString><Expand><ExpandedItem>item,nd</ExpandedItem></Expand></Type>
+  <Type Name="Recursive"><DisplayString>recursive</DisplayString><Expand><ExpandedItem>nested</ExpandedItem></Expand></Type>
+  <Type Name="Missing"><DisplayString>{unknown}</DisplayString><Expand><Item Name="known">known</Item></Expand></Type>
+  <Type Name="Text"><DisplayString>text={utf8,s8b}; wide={utf16,sub}</DisplayString><Expand/></Type>
+  <Type Name="ModernLayout" Priority="High">
+    <AlternativeType Name="LegacyLayout"/>
+    <AlternativeType Name="UnknownLayout"/>
+    <AlternativeType Name="AliasLayout" Inheritable="false"/>
+    <AlternativeType Name="FutureLayout"/>
+    <Intrinsic Name="stored" Expression="current"/>
+    <Intrinsic Name="stored" Expression="future_layout.current" Optional="true"/>
+    <Intrinsic Name="get" Expression="this-&gt;stored()"/>
+    <DisplayString Optional="true" Condition="missing_flag">{missing_value}</DisplayString>
+    <DisplayString Condition="p == nullptr">modern with null</DisplayString>
+    <DisplayString>modern {get()}</DisplayString>
+    <Expand HideRawView="1">
+      <Item Name="current">stored()</Item>
+      <Item Name="cast size">(size_t)get()</Item>
+      <Item Name="deprecated" Optional="true">deprecated</Item>
+      <Item Name="target" Condition="p != nullptr">p-&gt;n</Item>
+    </Expand>
+  </Type>
+  <Type Name="ModernLayout" Priority="MediumLow">
+    <AlternativeType Name="LegacyLayout"/>
+    <AlternativeType Name="UnknownLayout"/>
+    <AlternativeType Name="AliasLayout"/>
+    <DisplayString>legacy {previous}</DisplayString>
+    <Expand><Item Name="previous">previous</Item></Expand>
+  </Type>
+  <Type Name="InvalidOptionalLayout" Optional="true"><DisplayString>{missing}</DisplayString><Expand/></Type>
+  <Type Name="OptionalLayout" Optional="true">
+    <DisplayString Optional="true">{missing}</DisplayString>
+    <DisplayString Optional="true" Condition="valid == 32">{nullable-&gt;n}</DisplayString>
+    <DisplayString>optional {valid}</DisplayString>
+    <Expand>
+      <Item Name="absent" Optional="1">missing</Item>
+      <ExpandedItem Optional="true">missing_inner,nd</ExpandedItem>
+      <Item Name="present" Optional="false">valid</Item>
+      <ArrayItems Optional="true"><Size>missing_length</Size><ValuePointer>missing_data</ValuePointer></ArrayItems>
+      <ArrayItems>
+        <Size Optional="true">missing_size</Size><Size>0</Size>
+        <ValuePointer Optional="true">missing_ptr</ValuePointer><ValuePointer>nullable</ValuePointer>
+      </ArrayItems>
+    </Expand>
+  </Type>
+  <Type Name="ModeView" ExcludeView="debug">
+    <DisplayString IncludeView="brief;compact">short {count}</DisplayString>
+    <DisplayString>full {count}</DisplayString>
+    <Expand>
+      <Item Name="value">count</Item>
+      <Item Name="hidden" ExcludeView="brief;compact">hidden</Item>
+    </Expand>
+  </Type>
+  <Type Name="ModeView" IncludeView="debug">
+    <DisplayString>debug {hidden}</DisplayString>
+    <Expand><Item Name="detail">hidden</Item></Expand>
+  </Type>
+  <Type Name="ViewOwner">
+    <DisplayString>{child,view(brief)}</DisplayString>
+    <Expand><ExpandedItem>child,view(brief)</ExpandedItem></Expand>
+  </Type>
+  <Type Name="OtherViewOwner">
+    <DisplayString>{&amp;child,view(debug)na}</DisplayString>
+    <Expand><ExpandedItem>child,view(debug)</ExpandedItem></Expand>
+  </Type>
+  <Type Name="SummaryCycle"><DisplayString>{next,view(brief)na}</DisplayString><Expand/></Type>
+  <Type Name="EnumHolder">
+    <DisplayString Optional="true">unknown {demo::Choice::NotExposed,en}</DisplayString>
+    <DisplayString Condition="current == ::demo::Choice::High">large {current,en} {flags,b} {text,s32b}</DisplayString>
+    <DisplayString>enum {current,en} hex {flags,Hb}</DisplayString>
+    <Expand><Item Name="choice">demo::Choice::Low</Item></Expand>
+  </Type>
+  <Type Name="CustomValues">
+    <DisplayString>count {count}</DisplayString>
+    <Expand><CustomListItems>
+      <Variable Name="i" InitialValue="0"/>
+      <Variable Name="total" InitialValue="0"/>
+      <Size>count</Size>
+      <Loop Condition="i &lt; count">
+        <If Condition="data[i] &lt; 0">
+          <Break/>
+        </If>
+        <Elseif Condition="data[i] == 0">
+          <Item Name="zero-{i}">total</Item>
+        </Elseif>
+        <Else>
+          <Exec>total += data[i]</Exec>
+          <Item Name="sum-{i}">total</Item>
+        </Else>
+        <Exec>++i</Exec>
+      </Loop>
+    </CustomListItems></Expand>
+  </Type>
+  <Type Name="CustomPointer">
+    <DisplayString>chain</DisplayString>
+    <Expand><CustomListItems MaxItemsPerView="3">
+      <Variable Name="p" InitialValue="start"/>
+      <Loop Condition="p != nullptr">
+        <Item>p-&gt;value</Item>
+        <Exec>p = p-&gt;next</Exec>
+      </Loop>
+    </CustomListItems></Expand>
+  </Type>
+  <Type Name="StuckLoop">
+    <DisplayString>bounded</DisplayString>
+    <Expand><CustomListItems>
+      <Variable Name="i" InitialValue="state"/>
+      <Loop><Loop><Break/></Loop><Exec>i = i</Exec></Loop>
+    </CustomListItems></Expand>
+  </Type>
+  <Type Name="LimitedLoop">
+    <DisplayString>partial list</DisplayString>
+    <Expand><CustomListItems>
+      <Item Name="initial">state</Item>
+      <Loop/>
+    </CustomListItems></Expand>
+  </Type>
+</AutoVisualizer>

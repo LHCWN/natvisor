@@ -1,0 +1,66 @@
+name: Natvisor
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    strategy:
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.12.0"
+          cache: npm
+      - run: npm ci
+      - run: npm run test:coverage
+      - run: npm run test:consumer
+      - uses: actions/upload-artifact@v4
+        with:
+          name: package-${{ runner.os }}
+          path: artifacts/*.tgz
+
+  windows-debuggers:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - profile: CLANG64
+            packages: clang:p gdb:p lldb:p python:p cmake:p ninja:p
+          - profile: UCRT64
+            packages: gcc:p gdb:p python:p cmake:p ninja:p
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.12.0"
+          cache: npm
+      - uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: ${{ matrix.profile }}
+          update: true
+          pacboy: ${{ matrix.packages }}
+      - run: npm ci
+      - name: Native PE with DWARF
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+          TEST_PROFILE: ${{ matrix.profile }}
+        run: ./scripts/test-windows.ps1 -MsysRoot $env:MSYS_ROOT -Profile $env:TEST_PROFILE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debugger-${{ matrix.profile }}
+          path: |
+            artifacts/**/*.log
+            artifacts/**/*.json
+            artifacts/**/*.py

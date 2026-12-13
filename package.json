@@ -1,0 +1,40 @@
+{
+  "name": "natvisor",
+  "version": "0.3.0",
+  "description": "Transpile Natvis to standalone GDB and LLDB Python formatters",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "dist"
+  ],
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "prepack": "npm run build",
+    "test": "npm run build && node --test --test-isolation=none tests/unit/*.test.mjs",
+    "test:coverage": "npm run build && node --test --test-isolation=none --experimental-test-coverage --test-coverage-include=\"dist/**/*.js\" tests/unit/*.test.mjs",
+    "test:driver": "node apps/test-driver/main.mjs",
+    "test:debuggers": "npm run build && node tests/integration/run.mjs",
+    "test:consumer": "node tests/consumer/run.mjs",
+    "test:windows": "pwsh -NoProfile -File scripts/test-windows.ps1",
+    "test:corpus": "npm run build && node tests/corpus/run.mjs",
+    "verify": "npm run test:coverage && npm run test:consumer && npm run test:debuggers",
+    "test:local": "bash scripts/test-local.sh",
+    "test:local:corpus": "bash scripts/test-corpus-local.sh"
+  },
+  "dependencies": {
+    "saxes": "6.0.0"
+  },
+  "devDependencies": {
+    "typescript": "5.9.3"
+  },
+  "license": "MIT"
+}

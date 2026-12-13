@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.20)
+project(natvisor_corpus_llvm LANGUAGES CXX)
+add_executable(natvisor_fixture llvm_fixture.cpp)
+target_compile_features(natvisor_fixture PRIVATE cxx_std_17)
+target_include_directories(natvisor_fixture PRIVATE "${LLVM_CHECKOUT}/llvm/include" "${LLVM_BUILD}/include")
+target_compile_options(natvisor_fixture PRIVATE -O0 -g -gdwarf-4 -fno-pie)
+target_link_options(natvisor_fixture PRIVATE -no-pie)
+target_link_libraries(natvisor_fixture PRIVATE "${LLVM_BUILD}/lib/libLLVMSupport.a" "${LLVM_BUILD}/lib/libLLVMDemangle.a")

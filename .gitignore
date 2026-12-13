@@ -1,0 +1,20 @@
+# Dependencies and compiler output
+/node_modules/
+/dist/
+/build/
+
+# Generated formatters and test artifacts
+/generated/
+/artifacts/
+/coverage/
+*.tgz
+*.tsbuildinfo
+__pycache__/
+*.py[cod]
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+
+# Separate local Git metadata used when .git is read-only
+/.git-local/

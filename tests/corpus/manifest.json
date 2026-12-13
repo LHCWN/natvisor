@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "projects": [
+    {
+      "id": "glm",
+      "repository": "https://github.com/g-truc/glm.git",
+      "revision": "6f14f4792a0cde5d0cf2c910506724d61cb95834",
+      "license": "MIT OR Happy Bunny License",
+      "natvis": "util/glm.natvis",
+      "scenarios": ["vec2<float>", "vec3<float>", "vec4<float>"],
+      "profile": "GCC/Clang DWARF"
+    },
+    {
+      "id": "nlohmann-json",
+      "repository": "https://github.com/nlohmann/json.git",
+      "revision": "55f93686c01528224f448c19128836e7df245f72",
+      "release": "v3.12.0",
+      "license": "MIT",
+      "natvis": "nlohmann_json.natvis",
+      "scenarios": ["null", "boolean", "signed integer"],
+      "profile": "GCC/Clang DWARF"
+    },
+    {
+      "id": "llvm",
+      "repository": "https://github.com/llvm/llvm-project.git",
+      "revision": "d9e90fd83ac2cb43cac950872493cdb2f723335c",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "natvis": "llvm/utils/LLVMVisualizers/llvm.natvis",
+      "scenarios": ["ArrayRef<int> length 0", "ArrayRef<int> length 1", "ArrayRef<int> length 5", "empty StringRef", "ASCII StringRef", "StringRef with embedded NUL"],
+      "profile": "GCC or Clang, -O0 -g -gdwarf-4, LLVM headers from pinned checkout"
+    },
+    {
+      "id": "clang",
+      "checkout": "llvm",
+      "repository": "https://github.com/llvm/llvm-project.git",
+      "revision": "d9e90fd83ac2cb43cac950872493cdb2f723335c",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "natvis": "clang/utils/ClangVisualizers/clang.natvis",
+      "scenarios": ["compile coverage"],
+      "profile": "compile only"
+    },
+    {
+      "id": "microsoft-stl",
+      "repository": "https://github.com/microsoft/STL.git",
+      "revision": "1f6e5b16ec02216665624c1e762f3732605cf2b4",
+      "release": "vs-2022-17.14",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "natvis": "stl/debugger/STL.natvis",
+      "scenarios": ["vector", "array", "optional"],
+      "profile": "MSVC 17.14, x64 PDB, _ITERATOR_DEBUG_LEVEL=2"
+    }
+  ]
+}
