@@ -29,7 +29,9 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("huge", "size=100000", indexed([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]), { sample: 10, count: 100000 }),
     scenario("bad_size", "size=-1", [], { error: "negative child count" }),
     scenario("null_vector", "size=1", [], { error: "null|invalid indexed address" }),
-    scenario("bad_address", "size=1", [], { error: "Cannot access memory|(?:unavailable|incomplete) file-backed object|memory read|invalid address" }),
+    scenario("bad_address", "size=1", [], {
+      error: "Cannot access memory|(?:unavailable|incomplete) file-backed object|memory read|read memory from 0x0*1 failed|invalid address",
+    }),
     scenario("reverse_list", "reverse 4", indexed([4, 3, 2, 1])),
     scenario("empty_index", "reverse 0"),
     scenario("one_index", "reverse 1", indexed([17])),

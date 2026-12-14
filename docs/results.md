@@ -35,7 +35,7 @@ See [troubleshooting by rule](troubleshooting.md#translation-failures-in-real-so
 
 | Profile | Status |
 | --- | --- |
-| A and B — CLANG64 PE/DWARF in GDB and LLDB | A GitHub Actions run passed 70 live GDB scenarios with the original fixture. LLDB 23.1.7 loaded the formatters, stopped at the breakpoint, and printed the expected summary. The probe then rejected the stop based on the frame name. The probe now checks the breakpoint ID and the native rerun remains pending. |
+| A and B — CLANG64 PE/DWARF in GDB and LLDB | GDB passed 76 live scenarios in GitHub Actions. Both reports from LLDB 23.1.7 match the expected values. The latest run failed after the second report on an unterminated `ll` in stderr. The runner now checks for a clean inferior exit and waits for stderr to close. A fresh native run is pending. |
 | C — UCRT64 PE/DWARF in GDB | BLOCKED at Windows interop. The CI job is defined. |
 | D — MSVC PE/PDB in LLDB | BLOCKED at native process startup. PDB support remains unverified. |
 | E — MSVC PDB in Visual Studio Watch | BLOCKED at native process startup. The Visual Studio oracle comparison is pending. |

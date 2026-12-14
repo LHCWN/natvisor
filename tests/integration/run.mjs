@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateGdb, generateLldb, parseNatvis } from "natvisor";
@@ -46,11 +46,16 @@ async function run(log, file, args, allowedStderr = () => false) {
   let result;
   try {
     result = await new Promise((resolveRun) => {
-      const child = spawn(file, args, { cwd: directory, stdio: ["ignore", stdoutFd, stderrFd] });
+      // A debugger helper can still be writing after the debugger exits.
+      // Capture stderr through a pipe so "close" waits for its writers.
+      const child = spawn(file, args, { cwd: directory, stdio: ["ignore", stdoutFd, "pipe"] });
       let launchError;
+      child.stderr.on("data", (chunk) => writeSync(stderrFd, chunk));
+      child.stderr.on("error", (error) => { launchError ??= error; });
       let timedOut = false;
       const timer = setTimeout(() => {
         timedOut = true;
+        child.stderr.destroy();
         if (windows && child.pid) {
           const killed = spawnSync("taskkill.exe", ["/PID", String(child.pid), "/T", "/F"], {
             stdio: "ignore", timeout: 5000,
@@ -84,8 +89,11 @@ async function run(log, file, args, allowedStderr = () => false) {
       tail(stdout), tail(stderr),
     ].filter(Boolean).join("\n"));
   }
-  for (const line of stderr.split(/\r?\n/u)) {
-    if (line && !allowedStderr(line)) throw Error(`Unexpected stderr in ${log}. See ${logPath}\n${line}`);
+  const lines = stderr.split(/\r?\n/u);
+  for (const [index, line] of lines.entries()) {
+    if (line && !allowedStderr(line, index === lines.length - 1)) {
+      throw Error(`Unexpected stderr in ${log}. See ${logPath}\n${line}`);
+    }
   }
   return stdout;
 }
@@ -131,6 +139,7 @@ async function testDebugger(target) {
   }));
 
   const gdb = target === "gdb";
+  const liveLldb = live && !gdb;
   const command = gdb ? (process.env.NATVISOR_GDB || "gdb") : (process.env.NATVISOR_LLDB || "lldb");
   await run(`version_${target}`, command, ["--version"]);
   const argumentsFor = (commands, program = executable) => gdb
@@ -154,13 +163,22 @@ async function testDebugger(target) {
       : "script import json; open('cases.json', 'w', encoding='utf-8').write(json.dumps({'live': True, 'items': [{'variable':'basic'}, {'variable':'vector'}]}))";
     commands.push(resume, "continue", check);
   }
-  const output = await run(target, command, argumentsFor(commands), (line) =>
-    line.startsWith("[natvisor ") || (live && windows && line.startsWith("warning:")));
+  if (liveLldb) {
+    commands.push("continue", "script process = lldb.debugger.GetSelectedTarget().GetProcess(); " +
+      "print('NATVISOR_EXIT', process.GetExitStatus() if process.GetState() == lldb.eStateExited else 'not exited')");
+  }
+  const serverExit = "lldb-server exiting...";
+  const output = await run(target, command, argumentsFor(commands), (line, unterminated) =>
+    line.startsWith("[natvisor ") || (live && windows && line.startsWith("warning:")) ||
+    // On Windows, LLDB may terminate lldb-server while it writes this banner.
+    (liveLldb && (line === serverExit || (windows && unterminated && serverExit.startsWith(line)))));
+  if (liveLldb) assert.match(output, /^NATVISOR_EXIT 0\r?$/mu, "LLDB inferior must exit normally");
   assert.ok(output.includes(llvm ? "[7]" : "number=37"), `${target} did not show the generated summary in its CLI`);
   if (!llvm) assert.ok(output.includes("raw = 99"), `${target} did not show the raw fallback in its CLI`);
   const observations = observationsFrom(output);
   assert.equal(observations.length, live ? 2 : 1, `${target} reports`);
   const log = readFileSync(join(directory, target + ".log"), "utf8");
+  const diagnostics = (log.match(/^\[natvisor [^\r\n]*/gmu) ?? []).join("\n");
   function compare(actual, expected) {
     assert.equal(actual.length, expected.length, target);
     for (const [index, data] of expected.entries()) {
@@ -172,7 +190,9 @@ async function testDebugger(target) {
       if (data.count !== undefined && target === "lldb") assert.equal(observed.count, data.count, name);
       if (data.sample !== undefined) assert.equal(observed.indexed_reads, data.sample, name + " indexed reads");
       if (data.lookup) assert.deepEqual(observed.lookup, data.lookup, name + " lookup by synthetic name");
-      if (data.error) assert.match(log, new RegExp(data.error), name);
+      if (data.error && !new RegExp(data.error).test(diagnostics)) {
+        assert.fail(`${name} expected a diagnostic matching /${data.error}/\n${diagnostics || "No Natvisor diagnostics emitted."}`);
+      }
     }
   }
   compare(observations[0], items);

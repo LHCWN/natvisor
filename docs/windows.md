@@ -29,6 +29,8 @@ The CLANG64 profile runs GDB and LLDB against the same PE/DWARF 4 binary. The UC
 
 The LLDB probe identifies both live stops by the name assigned to the breakpoint. The function name displayed in the backtrace can differ across debug formats. CLANG64 PE/DWARF displayed `::natvisor_stop()` in LLDB 23.1.7.
 
+After the second probe, the runner resumes the inferior and checks its exit status. The stderr capture waits for the debugger and any helper still writing to the pipe. The runner accepts the normal `lldb-server exiting...` banner and its unterminated prefix on Windows. Other server errors still fail the job.
+
 For the MSVC/PDB profile, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
 
 ```powershell
