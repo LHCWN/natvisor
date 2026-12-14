@@ -1,6 +1,6 @@
 import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
-import { exact, patternSpecificity, typeRegex } from "../frontend/types.js";
-import { canSkip, patterns, reachableDisplays } from "../semantics.js";
+import { typeRegex } from "../frontend/types.js";
+import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
 import { Python, literal } from "./python.js";
 import { collections } from "./collections.js";
 import { scalars } from "./scalars.js";
@@ -487,8 +487,7 @@ export function emit(
       out.line();
     });
     const entries = rules.flatMap((rule, index) => patterns(rule).map((pattern) => ({ rule, index, pattern })));
-    entries.sort((a, b) => Number(exact(b.pattern)) - Number(exact(a.pattern)) ||
-      b.rule.priority - a.rule.priority || patternSpecificity(b.pattern) - patternSpecificity(a.pattern));
+    entries.sort(compareRulePrecedence);
     out.line("_RULES = (");
     for (const { pattern, index } of entries) {
       const regex = literal("^" + typeRegex(pattern, options.maxDepth) + "$");

@@ -1,8 +1,18 @@
-import { exact, overlaps, subset } from "./frontend/types.js";
+import { exact, overlaps, patternSpecificity, subset } from "./frontend/types.js";
 import type { Diagnostic, Display, Expression, Guard, Rule, Target, TypePattern, ViewFilter } from "./model.js";
 
 export function patterns(rule: Rule): TypePattern[] {
   return [rule.pattern, ...rule.alternatives].filter((pattern) => pattern !== null);
+}
+
+interface RuleMatch {
+  readonly rule: Rule;
+  readonly pattern: TypePattern;
+}
+
+export function compareRulePrecedence(a: RuleMatch, b: RuleMatch): number {
+  return Number(exact(b.pattern)) - Number(exact(a.pattern)) ||
+    b.rule.priority - a.rule.priority || patternSpecificity(b.pattern) - patternSpecificity(a.pattern);
 }
 
 export function canSkip(item: Guard): boolean {
@@ -69,7 +79,7 @@ export function analyzeSelection(
 ) {
   const diagnostics: Diagnostic[] = [];
   const unsupported = new Map(rules.map((rule) => [rule.id, new Set(rule.unsupported)]));
-  const neighbors = new Map(rules.map((rule) => [rule.id, new Set<Rule>()]));
+  const dependents = new Map(rules.map((rule) => [rule.id, new Set<Rule>()]));
   const validations = new Set(rules.filter((rule) => rule.optional).map((rule) => rule.id));
 
   function reject(rule: Rule, code: string, message: string, feature: string): void {
@@ -85,19 +95,24 @@ export function analyzeSelection(
       const b = second.rule;
       if (!intersectViews(a, b)) continue;
       const differentPriority = a.sourceIndex === b.sourceIndex && a.priority !== b.priority;
-      let match = false;
+      let aMayPrecede = false;
+      let bMayPrecede = false;
       let ambiguous = false;
       for (const pattern of first.patterns) {
         for (const other of second.patterns) {
           if (!overlaps(pattern, other)) continue;
-          match = true;
+          const order = compareRulePrecedence({ rule: a, pattern }, { rule: b, pattern: other });
+          // Each alias participates with its own precedence. Keep both
+          // dependencies when the patterns tie.
+          aMayPrecede ||= order <= 0;
+          bMayPrecede ||= order >= 0;
           const narrower = a.priority === b.priority && subset(pattern, other) !== subset(other, pattern);
           ambiguous ||= exact(pattern) === exact(other) && !differentPriority && !narrower;
         }
       }
-      if (!match) continue;
-      neighbors.get(a.id)?.add(b);
-      neighbors.get(b.id)?.add(a);
+      if (!aMayPrecede && !bMayPrecede) continue;
+      if (aMayPrecede) dependents.get(a.id)?.add(b);
+      if (bMayPrecede) dependents.get(b.id)?.add(a);
       validations.add(a.id);
       validations.add(b.id);
       if (ambiguous) {
@@ -126,10 +141,10 @@ export function analyzeSelection(
     }
   }
   for (const rule of excluded) {
-    for (const neighbor of neighbors.get(rule.id) ?? []) {
-      if (unsupported.get(neighbor.id)?.size) continue;
-      reject(neighbor, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
-      excluded.push(neighbor);
+    for (const dependent of dependents.get(rule.id) ?? []) {
+      if (unsupported.get(dependent.id)?.size) continue;
+      reject(dependent, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
+      excluded.push(dependent);
     }
   }
   return { diagnostics, unsupported, validations };

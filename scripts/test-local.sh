@@ -5,7 +5,7 @@ usage() {
     cat <<'HELP'
 Run the Natvisor integration suite on Linux or WSL with real GDB and LLDB.
 
-Usage: scripts/test-local.sh [--live] [--llvm [--string-view]]
+Usage: scripts/test-local.sh [--live] [--llvm [--string-view] | --corpus=glm | --corpus=nlohmann-json]
 
 The default profile reads ELF/DWARF values without launching the fixture.
 Use --live to launch the fixture and verify formatter refresh after a breakpoint.
@@ -18,7 +18,7 @@ HELP
 for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
-        --live|--llvm|--string-view) ;;
+        --live|--llvm|--string-view|--corpus=glm|--corpus=nlohmann-json) ;;
         *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
 done

@@ -4,6 +4,8 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync,
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateGdb, generateLldb, parseNatvis } from "natvisor";
+import { corpusCases } from "../corpus/cases.mjs";
+import { loadCorpus, projects } from "../corpus/projects.mjs";
 import { afterResume, expectations } from "./cases.mjs";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
@@ -11,30 +13,28 @@ const windows = process.platform === "win32";
 const live = windows || process.argv.includes("--live");
 const view = process.env.NATVISOR_VIEW ?? "";
 const stringView = process.argv.includes("--string-view");
-const llvm = process.argv.includes("--llvm");
-const profile = llvm ? (stringView ? "llvm-string-view" : "llvm") : live ? "live" : "elf";
-const directory = resolve(process.env.NATVISOR_ARTIFACTS || join(root, "artifacts", "debuggers", profile));
-const fixture = join(root, "tests", llvm ? "corpus" : "fixtures");
-const llvmCheckout = process.env.NATVISOR_LLVM_CHECKOUT;
-const llvmBuild = process.env.NATVISOR_LLVM_BUILD;
-if (llvm && (!llvmCheckout || !llvmBuild || live)) {
-  throw Error("--llvm requires NATVISOR_LLVM_CHECKOUT and NATVISOR_LLVM_BUILD and currently runs on ELF without launch");
+const corpusId = process.argv.find((arg) => arg.startsWith("--corpus="))?.slice("--corpus=".length) ??
+  (process.argv.includes("--llvm") ? "llvm" : undefined);
+const project = projects.find((entry) => entry.id === corpusId);
+if (corpusId !== undefined && (!project || !["glm", "nlohmann-json", "llvm"].includes(corpusId))) {
+  throw Error(`No runtime fixture for ${JSON.stringify(corpusId)}`);
 }
+const llvm = corpusId === "llvm";
+const profile = project ? project.id + (stringView ? "-string-view" : live ? "-live" : "") : live ? "live" : "elf";
+const directory = resolve(process.env.NATVISOR_ARTIFACTS || join(root, "artifacts", "debuggers", profile));
+const fixture = join(root, "tests", project ? "corpus" : "fixtures");
+const llvmBuild = process.env.NATVISOR_LLVM_BUILD;
+if (llvm && (!llvmBuild || live)) {
+  throw Error("--llvm requires NATVISOR_LLVM_BUILD and currently runs on ELF without launch");
+}
+if (corpusId === "nlohmann-json" && !live) {
+  throw Error("nlohmann/json requires --live to initialize its global objects");
+}
+const corpus = project && loadCorpus(project);
+if (corpus && !corpus.source) throw Error(`Missing pinned corpus input ${corpus.path}. See docs/local-testing.md.`);
+const verifyResume = live && !project;
 const targets = process.env.NATVISOR_TARGETS?.split(",") ?? ["gdb", "lldb"];
-const items = llvm ? [
-  { variable: "empty", summary: "[]", children: [["[size]", "unsigned long", "0"]] },
-  { variable: "single", summary: "[7]", children: [["[size]", "unsigned long", "1"], ["[0]", "int", "7"]] },
-  { variable: "many", summary: "5 elements", children: [
-    ["[size]", "unsigned long", "5"], ...[7, 8, 9, 10, 11].map((value, index) => [`[${index}]`, "int", String(value)]),
-  ] },
-  { variable: "empty_ref", summary: stringView ? null : '""', children: [["[size]", "unsigned long", "0"]] },
-  { variable: "short_ref", summary: stringView ? "nat" : '"nat"', children: [
-    ["[size]", "unsigned long", "3"], ["[0]", "char", "110"], ["[1]", "char", "97"], ["[2]", "char", "116"],
-  ] },
-  { variable: "binary_ref", summary: stringView ? "a\\0b" : '"a\\u0000b"', children: [
-    ["[size]", "unsigned long", "3"], ["[0]", "char", "97"], ["[1]", "char", "0"], ["[2]", "char", "98"],
-  ] },
-] : expectations(windows, view, stringView);
+const items = project ? corpusCases(project.id, stringView) : expectations(windows, view, stringView);
 const timeout = Number(process.env.NATVISOR_TIMEOUT_MS ?? 60_000);
 mkdirSync(directory, { recursive: true });
 
@@ -101,13 +101,16 @@ async function run(log, file, args, allowedStderr = () => false) {
 const build = join(directory, "build");
 const cmake = process.env.NATVISOR_CMAKE || "cmake";
 const compiler = process.env.NATVISOR_CXX ? [`-DCMAKE_CXX_COMPILER=${process.env.NATVISOR_CXX}`] : [];
-const fixtureFlags = llvm ? [`-DLLVM_CHECKOUT=${llvmCheckout}`, `-DLLVM_BUILD=${llvmBuild}`] : [];
+const fixtureFlags = project
+  ? [`-DNATVISOR_CORPUS_PROJECT=${project.id}`, `-DNATVISOR_CORPUS_CHECKOUT=${corpus.directory}`]
+  : [];
+if (llvm) fixtureFlags.push(`-DLLVM_BUILD=${llvmBuild}`);
 await run("configure", cmake, ["-S", fixture, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug", ...compiler, ...fixtureFlags]);
 await run("build", cmake, ["--build", build]);
 const executable = join(build, `natvisor_fixture${windows ? ".exe" : ""}`);
 const abiExecutable = join(build, "natvisor_abi_i386");
-const natvis = llvm ? "llvm/utils/LLVMVisualizers/llvm.natvis" : "fixture.natvis";
-const source = readFileSync(join(llvm ? llvmCheckout : fixture, natvis), "utf8");
+const natvis = project?.natvis ?? "fixture.natvis";
+const source = corpus?.source?.toString("utf8") ?? readFileSync(join(fixture, natvis), "utf8");
 const parsed = parseNatvis([{ name: natvis, text: source }]);
 const results = {};
 
@@ -125,13 +128,14 @@ function checkPython(log, script) {
 async function testDebugger(target) {
   const generate = target === "gdb" ? generateGdb : generateLldb;
   const result = generate(parsed, {
-    mode: llvm ? "partial" : "strict", view, stringView, maxChildren: 100_000, maxStringBytes: 8, maxTraversalSteps: 40, maxDepth: 8,
+    mode: project ? "partial" : "strict", view, stringView, maxChildren: 100_000, maxStringBytes: 8, maxTraversalSteps: 40, maxDepth: 8,
   });
-  assert.equal(result.status, llvm ? "partial" : "success", JSON.stringify(result.diagnostics));
+  writeFileSync(join(directory, `coverage_${target}.json`), JSON.stringify(result.coverage, null, 2) + "\n");
+  if (project) assert.ok(result.code !== null, JSON.stringify(result.diagnostics));
+  else assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
   const script = `natvisor_${target}.py`;
   const probe = `probe_${target}.py`;
   writeFileSync(join(directory, script), result.code);
-  writeFileSync(join(directory, `coverage_${target}.json`), JSON.stringify(result.coverage, null, 2) + "\n");
   copyFileSync(join(root, "tests", "integration", probe), join(directory, probe));
   await checkPython(`syntax_${target}`, script);
   writeFileSync(join(directory, "cases.json"), JSON.stringify({
@@ -153,11 +157,12 @@ async function testDebugger(target) {
   ];
   const check = gdb ? `source ${probe}` : "natvisor_probe";
   const version = gdb ? "python import sys; print(sys.version)" : "script import sys; print(sys.version)";
-  const print = llvm ? (gdb ? "print single" : "target variable single")
-    : gdb ? "print basic" : live ? "frame variable --show-globals basic" : "target variable basic";
-  const rawDisplay = llvm ? [] : [gdb ? "print unknown_layout" : "target variable unknown_layout"];
+  const sample = llvm ? items[1] : project ? items.at(-1) : { variable: "basic", summary: "number=37" };
+  const print = gdb ? `print ${sample.variable}`
+    : live && !project ? "frame variable --show-globals basic" : `target variable ${sample.variable}`;
+  const rawDisplay = project ? [] : [gdb ? "print unknown_layout" : "target variable unknown_layout"];
   const commands = [version, ...imports, ...launch, print, ...rawDisplay, check];
-  if (live) {
+  if (verifyResume) {
     const resume = gdb
       ? "python import json; open('cases.json', 'w', encoding='utf-8').write(json.dumps({'live': True, 'items': [{'variable':'basic'}, {'variable':'vector'}]}))"
       : "script import json; open('cases.json', 'w', encoding='utf-8').write(json.dumps({'live': True, 'items': [{'variable':'basic'}, {'variable':'vector'}]}))";
@@ -173,10 +178,10 @@ async function testDebugger(target) {
     // On Windows, LLDB may terminate lldb-server while it writes this banner.
     (liveLldb && (line === serverExit || (windows && unterminated && serverExit.startsWith(line)))));
   if (liveLldb) assert.match(output, /^NATVISOR_EXIT 0\r?$/mu, "LLDB inferior must exit normally");
-  assert.ok(output.includes(llvm ? "[7]" : "number=37"), `${target} did not show the generated summary in its CLI`);
-  if (!llvm) assert.ok(output.includes("raw = 99"), `${target} did not show the raw fallback in its CLI`);
+  assert.ok(output.includes(sample.summary), `${target} did not show the generated summary in its CLI`);
+  if (!project) assert.ok(output.includes("raw = 99"), `${target} did not show the raw fallback in its CLI`);
   const observations = observationsFrom(output);
-  assert.equal(observations.length, live ? 2 : 1, `${target} reports`);
+  assert.equal(observations.length, verifyResume ? 2 : 1, `${target} reports`);
   const log = readFileSync(join(directory, target + ".log"), "utf8");
   const diagnostics = (log.match(/^\[natvisor [^\r\n]*/gmu) ?? []).join("\n");
   function compare(actual, expected) {
@@ -196,10 +201,10 @@ async function testDebugger(target) {
     }
   }
   compare(observations[0], items);
-  if (live) compare(observations[1], afterResume);
-  let scenarios = items.length + (live ? afterResume.length : 0);
+  if (verifyResume) compare(observations[1], afterResume);
+  let scenarios = items.length + (verifyResume ? afterResume.length : 0);
 
-  if (!llvm) {
+  if (!project) {
     const wrap = (body) => `<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">${body}</AutoVisualizer>`;
     const limited = generate(parseNatvis([{ name: "nesting.natvis", text: wrap(
       `<Type Name="Limits"><DisplayString>{${"!".repeat(197)}1}</DisplayString><Expand><CustomListItems>

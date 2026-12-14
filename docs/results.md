@@ -6,26 +6,26 @@ The release was tested in x86-64 WSL 2. The debuggers loaded generated Python wi
 | --- | --- |
 | Clean npm install, TypeScript build, and declarations | PASS |
 | Isolated TypeScript consumer installed from `natvisor-0.3.0.tgz` | PASS |
-| Unit and golden tests | 209 PASS. V8 measured 98.65% of core lines and 92.91% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
+| Unit and golden tests | 211 PASS. V8 measured 98.65% of core lines and 92.94% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
 | ELF/DWARF 4 with GCC 13.3.0 | 76 PASS in GDB and 78 PASS in LLDB, including the freestanding i386 C fixture |
 | ELF/DWARF 4 with Clang 18.1.3 | 76 PASS in GDB and 78 PASS in LLDB |
 | Named `debug` view with GCC and `StringView` enabled | 76 PASS in GDB and 78 PASS in LLDB, including nested view selection and summary priority |
 | An array of 100,000 elements | Summary plus the first ten children required exactly ten indexed reads per backend. LLDB reported the full count and the probe requested the tenth child first. |
 | Formatter registration and reload | PASS in both debuggers. GDB matched C structs and unions and retained one registration on reload. LLDB exposed summaries and children from both bundles after importing two files with the same basename. |
-| Live inferior under managed WSL | BLOCKED. GDB was denied `ptrace`, and LLDB could not complete the debug server handshake. Breakpoint refresh after `continue` has not been verified here. |
+| Live inferior under WSL | 78 PASS in GDB and 80 PASS in LLDB after process tracing was enabled. Both verified refreshed values at the second stop. The earlier managed session blocked inferior launch. |
 
 ## Real-project corpus
 
-Translation totals count source rules accepted in `partial` mode per backend. The implicit nested summary check makes partial generation more conservative when the Natvis source leaves an expression's type unknown. Rules that may need an excluded aggregate summary now report `NV_DEPENDENCY`. See [translation troubleshooting](troubleshooting.md#translation-failures-in-real-sources).
+Translation totals count source rules accepted in `partial` mode per backend. An excluded rule can block an overlapping rule it could precede. Rules that may need an excluded aggregate summary also report `NV_DEPENDENCY`. See [translation troubleshooting](troubleshooting.md#translation-failures-in-real-sources) and the [compatibility roadmap](roadmap.md).
 
 | Input | Translation and import | Objects exercised |
 | --- | --- | --- |
 | LLVM at `d9e90fd83ac2` | 7 of 34 original rules accepted per backend | The original LLVM Natvis was loaded in GDB and LLDB. Each verified three `llvm::ArrayRef<int>` states and three `llvm::StringRef` states, including an embedded NUL. All six passed in both ordinary and `StringView` modes. |
 | Clang at the same LLVM revision | 5 of 96 original rules accepted per backend | Translation only. A Clang object fixture has not been run. |
-| Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 79 of 242 rules accepted per backend. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
+| Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 81 of 242 rules accepted per backend. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
 | Pinned Microsoft STL release `vs-2022-17.14` | BLOCKED. The checkout was unavailable in this session. | Vector, array, and optional scenarios are planned. |
-| Pinned GLM checkout | BLOCKED. The checkout was unavailable in this session. | Float vector scenarios are planned. The published rules combine `CustomListItems` with additional features such as `Synthetic` and floating-point expressions. |
-| nlohmann/json v3.12.0 | BLOCKED. The checkout was unavailable in this session. | Null, Boolean, and signed integer cases are planned. The published Natvis also contains STL-dependent object and array expansions. |
+| GLM at `6f14f4792a0c` | 4 of 27 original rules accepted per backend. All four Boolean-vector rules remain eligible ahead of their excluded fallbacks. | Boolean vectors with one through four components passed in GDB and LLDB under WSL and native Windows CLANG64. The corpus check also verifies the remaining diagnostic exclusions. |
+| nlohmann/json v3.12.0 | 18 of 18 original rules accepted and loaded per backend. | Three live scenarios passed per debugger under WSL with GCC and Clang and in native Windows CLANG64. The fixture checks null, Boolean, and signed integer values. The published Natvis also contains STL-dependent object and array expansions. |
 
 The LLVM fixture lives at [llvm_fixture.cpp](../tests/corpus/llvm_fixture.cpp). It builds against the LLVM headers and libraries from the pinned checkout and uses the unmodified upstream Natvis. The [corpus manifest](../tests/corpus/manifest.json) records exact revisions, source files, licenses, build profiles, and planned scenarios. The installed Microsoft STL input has SHA-256 `2c660e29c4ed0bfdf7f3c4155d768c8d7175a9e40a11e96582c405320f49520c`.
 
@@ -35,8 +35,8 @@ See [troubleshooting by rule](troubleshooting.md#translation-failures-in-real-so
 
 | Profile | Status |
 | --- | --- |
-| A and B — CLANG64 PE/DWARF in GDB and LLDB | GDB passed 76 live scenarios in GitHub Actions. Both reports from LLDB 23.1.7 match the expected values. The latest run failed after the second report on an unterminated `ll` in stderr. The runner now checks for a clean inferior exit and waits for stderr to close. A fresh native run is pending. |
-| C — UCRT64 PE/DWARF in GDB | BLOCKED at Windows interop. The CI job is defined. |
+| A and B — CLANG64 PE/DWARF in GDB and LLDB | PASS in GitHub Actions after the runner update, as confirmed by the maintainer. A local native CLANG64 run passed 76 fixture scenarios in GDB 18.1 and 78 in LLDB 23.1.7. Both also passed the new corpus checks. |
+| C — UCRT64 PE/DWARF in GDB | PASS in GitHub Actions, as confirmed by the maintainer. Local native runs remain blocked by WSL interop. |
 | D — MSVC PE/PDB in LLDB | BLOCKED at native process startup. PDB support remains unverified. |
 | E — MSVC PDB in Visual Studio Watch | BLOCKED at native process startup. The Visual Studio oracle comparison is pending. |
 | F — clang-cl PE/PDB | NOT RUN. Extended profile. |

@@ -55,8 +55,20 @@ For translation coverage only, install the desired pinned checkouts under `artif
 NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:corpus -- llvm clang
 ```
 
+## Run the GLM and nlohmann/json Natvis
+
+Place the pinned Git checkouts in `artifacts/corpus/cache/glm` and `artifacts/corpus/cache/nlohmann-json`. You can also set `NATVISOR_CORPUS_ROOT` to their parent directory. The runner verifies the checked-out revisions and reads the original Natvis files. The [corpus manifest](../tests/corpus/manifest.json) lists the revisions and source paths.
+
+```bash
+npm run test:corpus -- glm nlohmann-json
+npm run test:local -- --corpus=glm
+npm run test:local -- --corpus=nlohmann-json --live
+```
+
+The GLM checks cover four Boolean vectors in the debuggers and require diagnostics with XML line numbers for unsupported GLM rules. The nlohmann/json fixture checks null, Boolean, and signed integer values at a breakpoint after the constructors run. The runtime checks compare the summaries and children in GDB and LLDB.
+
 ## Find diagnostic output
 
-The integration suites write `result.json`, generated Python, coverage, exact debugger commands, and per-debugger logs under `artifacts/debuggers/elf`, `live`, `llvm`, or `llvm-string-view`. Set `NATVISOR_ARTIFACTS` to choose a location. For the corpus wrapper, the variable points to the parent of its two debugger profiles. Translation-only corpus reports go to `artifacts/corpus/reports`.
+The integration suites write `result.json`, generated Python, coverage, exact debugger commands, and per-debugger logs under `artifacts/debuggers` in a directory named after the selected profile. Set `NATVISOR_ARTIFACTS` to choose a location. For the LLVM corpus wrapper, the variable points to the parent of its two debugger profiles. Translation-only corpus reports go to `artifacts/corpus/reports`.
 
 An accepted corpus rule has reached code generation. A debugger import checks formatter registration. A fixture result checks actual summaries, child names, types, values, and ordering. See the [observed results](results.md) for the level reached by each project.

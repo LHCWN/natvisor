@@ -305,13 +305,38 @@ test("Priority is scoped by source ordinal even when logical names agree", () =>
   assert.ok(result.diagnostics.some(({ code }) => code === "NV_TYPE_CONFLICT"));
 });
 
-test("a conflict disables all overlapping lower-priority rules in partial mode", () => {
+test("an excluded rule disables overlapping lower-priority rules in partial mode", () => {
   const result = generate(type(display("first"), "Probe", 'Priority="High"') +
     type(display("{bad()}"), "Probe", 'Priority="Medium"') +
     type(display("third"), "Probe", 'Priority="Low"') +
     type(display("okay"), "Other"), { mode: "partial" });
   assert.equal(result.status, "partial");
-  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "skipped", "accepted"]);
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["accepted", "skipped", "skipped", "accepted"]);
+  assert.match(result.code, /def _validate_0\(/);
+});
+
+test("partial mode checks precedence for each matching alternative type", () => {
+  const xml = type('<AlternativeType Name="Vector&lt;*&gt;"/>' + display("supported"),
+    "Alias", 'Priority="High"') +
+    type(display("{bad()}"), "Vector&lt;bool&gt;", 'Priority="Low"') +
+    type(display("independent"), "Other");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial");
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
+    assert.ok(result.coverage.rules[0].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+  }
+});
+
+test("partial mode keeps narrower rules ahead of an excluded fallback at equal priority", () => {
+  const xml = type(display("{bad()}"), "Vector&lt;*,*&gt;") +
+    type(display("supported {x,d}"), "Vector&lt;bool,*&gt;");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial");
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "accepted"]);
+    assert.match(result.code, /def _validate_0\(/);
+  }
 });
 
 test("optional expression syntax still requires a supported grammar", () => {
