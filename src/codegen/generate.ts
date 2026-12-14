@@ -1,6 +1,6 @@
 import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
 import { exact, patternSpecificity, typeRegex } from "../frontend/types.js";
-import { patterns } from "../semantics.js";
+import { canSkip, patterns, reachableDisplays } from "../semantics.js";
 import { Python, literal } from "./python.js";
 import { collections } from "./collections.js";
 import { scalars } from "./scalars.js";
@@ -100,9 +100,12 @@ function conditionCheck(expr: Expression, layout = rootLayout): string {
 }
 
 function displayChecks(parts: readonly DisplayPart[]): string[] {
-  return parts.flatMap((part) => typeof part === "string" ? [] : [
-    typeQuery(part.expression), ...(part.length ? ["_int_type(" + typeQuery(part.length) + ")"] : []),
-  ]);
+  return parts.flatMap((part) => {
+    if (typeof part === "string") return [];
+    const type = typeQuery(part.expression);
+    const check = part.format && part.format !== "na" ? `_display_type(${type}, ${literal(part.format)})` : type;
+    return [check, ...(part.length ? ["_int_type(" + typeQuery(part.length) + ")"] : [])];
+  });
 }
 
 function renderParts(parts: readonly DisplayPart[]): string {
@@ -116,7 +119,7 @@ function renderParts(parts: readonly DisplayPart[]): string {
     const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
     return "_format(" + ["value", value, literal(part.format ?? ""), length, view, "depth"].join(", ") + ")";
   });
-  return rendered.join(" + ") || '""';
+  return rendered.length > 1 ? '"".join((' + rendered.join(", ") + "))" : rendered[0] ?? '""';
 }
 
 function candidateChecks(candidate: Candidate<Expression>, kind?: "size" | "pointer"): string[] {
@@ -130,10 +133,6 @@ function viewCondition(filter: ViewFilter): string | undefined {
   if (filter.includeViews) tests.push("view in " + tuple(filter.includeViews));
   if (filter.excludeViews) tests.push("view not in " + tuple(filter.excludeViews));
   return tests.length ? tests.join(" and ") : undefined;
-}
-
-function canSkip(item: Guard): boolean {
-  return Boolean(item.condition || item.optional || item.includeViews || item.excludeViews);
 }
 
 function requiredChecks(item: Guard, valueChecks: readonly string[]): string[] {
@@ -366,11 +365,10 @@ function expansion(out: Python, item: Expansion, index: number): void {
 }
 
 function emitDisplays(out: Python, displays: readonly Display[]): void {
-  for (const display of displays) {
+  for (const display of reachableDisplays(displays)) {
     guarded(out, display, () => displayChecks(display.parts), () => {
       out.line("return " + renderParts(display.parts));
     });
-    if (!canSkip(display)) break;
   }
 }
 
@@ -396,16 +394,21 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
   }
   if (validate) {
     out.block("def _validate_" + index + "(value, view, text)", () => {
-      const checks = [
-        ...rule.displays.flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts))),
-        ...(rule.expansion?.flatMap((item) => requiredChecks(item, expansionChecks(item))) ?? []),
-      ];
-      const stringChecks = rule.stringViews.flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
+      const checks = reachableDisplays(rule.displays).flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
+      const stringChecks = reachableDisplays(rule.stringViews).flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
+      const childChecks = rule.expansion?.flatMap((item) => requiredChecks(item, expansionChecks(item))) ?? [];
       if (stringChecks.length) out.block("if text", () => {
         for (const check of stringChecks) out.line(check);
       });
-      for (const check of checks) out.line(check);
-      if (!checks.length && !stringChecks.length) out.line("pass");
+      if (checks.length && !rule.stringViews.every(canSkip)) {
+        out.block("if not text", () => {
+          for (const check of checks) out.line(check);
+        });
+      } else {
+        for (const check of checks) out.line(check);
+      }
+      for (const check of childChecks) out.line(check);
+      if (!checks.length && !stringChecks.length && !childChecks.length) out.line("pass");
     });
     out.line();
   }
@@ -424,6 +427,22 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
     });
     out.line();
   }
+}
+
+export function fitsPython(rule: Rule, validate: boolean): boolean {
+  const out = new Python();
+  emitRule(out, rule, 0, validate);
+  let depth = 0;
+  // Count the delimiters the Python parser sees, including helper calls and
+  // composed type queries. Generated string literals can contain delimiters.
+  for (const [token] of out.toString().matchAll(/"(?:\\[\s\S]|[^"\\])*"|'(?:\\[\s\S]|[^'\\])*'|[()[\]{}]/gu)) {
+    if (token === "(" || token === "[" || token === "{") {
+      if (++depth > 200) return false;
+    } else if (token === ")" || token === "]" || token === "}") {
+      depth--;
+    }
+  }
+  return true;
 }
 
 function hash(text: string): string {
@@ -500,19 +519,20 @@ def _message(rule, error):
 `);
     out.source(gdb ? gdbRegistration : lldbRegistration);
   }
+  // A debugger can source several bundles into the same Python namespace.
+  // Keep each registration's functions and limits in its own scope.
+  const body = new Python();
+  generate(body);
+  header.block("def _natvisor_install()", () => {
+    for (const line of body.toString().trimEnd().split("\n")) header.line(line);
+    if (target === "lldb") header.line("return _register");
+  });
+  header.line();
   if (target === "gdb") {
-    // GDB sources Python into a shared namespace. Registrations close over
-    // independent functions and limits even when several files are sourced.
-    const body = new Python();
-    generate(body);
-    header.block("def _natvisor_install()", () => {
-      for (const line of body.toString().trimEnd().split("\n")) header.line(line);
-    });
-    header.line();
     header.line("_natvisor_install()");
-    header.line("del _natvisor_install");
   } else {
-    generate(header);
+    header.line("__lldb_init_module = _natvisor_install()");
   }
+  header.line("del _natvisor_install");
   return header.toString();
 }

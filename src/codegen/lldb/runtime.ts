@@ -2,6 +2,8 @@ export const lldbImports = String.raw`
 import lldb
 import json
 import re
+import sys
+import types
 
 _json_quote = lambda text: json.dumps(text, ensure_ascii=False)
 `;
@@ -64,11 +66,10 @@ def _type_size(tp):
 
 
 def _int_type(tp):
+    tp = _integer_base(tp)
     kind = _type_kind(tp)
     if kind not in ("int", "bool") or tp.GetByteSize() > 8:
         raise _RenderError("expected an integer no wider than 64 bits")
-    if tp.GetTypeClass() == lldb.eTypeClassEnumeration:
-        tp = tp.GetEnumerationIntegerType()
     size = _type_size(tp)
     signed = bool(tp.GetTypeFlags() & lldb.eTypeIsSigned)
     return size * 8, signed, 0 if kind == "bool" else _rank(tp.GetName() or "", size)
@@ -84,6 +85,10 @@ def _read_scalar(value, signed):
 
 def _is_enum(tp):
     return tp.GetTypeClass() == lldb.eTypeClassEnumeration
+
+
+def _integer_base(tp):
+    return tp.GetEnumerationIntegerType().GetCanonicalType().GetUnqualifiedType() if _is_enum(tp) else tp
 
 
 def _enum_type(context, name):
@@ -213,11 +218,12 @@ def _named_type(context, name):
 
 def _size_type(context, signed=False):
     width = context.GetTarget().GetAddressByteSize()
-    for pair in reversed(_integer_types[:2]):
-        tp = _named_type(context, pair[0] if signed else pair[1])
-        if tp.GetByteSize() == width:
-            return tp
-    return _named_type(context, "long long" if signed else "unsigned long long")
+    return _abi_integer_type(context, signed, width)
+
+
+def _typedef_type(context, name):
+    tp = context.GetTarget().FindFirstType(name)
+    return tp.GetCanonicalType().GetUnqualifiedType() if tp.IsValid() else None
 
 
 def _byteorder(context):
@@ -229,7 +235,7 @@ def _byteorder(context):
     raise _RenderError("unknown target byte order")
 
 
-def _make(context, tp, number):
+def _make(context, tp, number, name="value"):
     size = _type_size(tp)
     target = context.GetTarget()
     data, error = lldb.SBData(), lldb.SBError()
@@ -237,7 +243,7 @@ def _make(context, tp, number):
                  target.GetByteOrder(), target.GetAddressByteSize())
     if error.Fail():
         raise _RenderError(error.GetCString() or "cannot create scalar data")
-    return _checked(target.CreateValueFromData("value", data, tp))
+    return _checked(target.CreateValueFromData(name, data, tp))
 
 
 def _member(value, name):
@@ -401,12 +407,15 @@ class _Synthetic:
             if offset < count:
                 try:
                     name, value = read(offset)
-                    # Clone needs a location. Computed values are renamed by
-                    # copying their target-endian data into a named SBValue.
+                    # Clone preserves storage metadata when there is a load
+                    # address. A file-backed bitfield needs its extracted
+                    # number, since GetData exposes the backing bytes.
                     if value.GetName() == name:
                         child = value
                     elif value.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
                         child = value.Clone(name)
+                    elif _kind(value) in ("int", "bool") and _type_size(_type(value)) <= 8:
+                        child = _make(self.value, value.GetType(), _integer(value), name)
                     else:
                         child = self.value.GetTarget().CreateValueFromData(name, value.GetData(), value.GetType())
                     self.cache[index] = _checked(child)
@@ -433,7 +442,17 @@ class _Synthetic:
         return -1
 
 
-def __lldb_init_module(debugger, _dictionary):
+def _register(debugger, _dictionary):
+    # LLDB resolves callbacks by qualified Python name inside its session.
+    # Publish them under a stable name independent of the imported filename.
+    module = types.ModuleType(_REGISTRATION)
+    module._summary = _summary
+    module._Synthetic = _Synthetic
+    sys.modules[_REGISTRATION] = module
+    result = lldb.SBCommandReturnObject()
+    debugger.GetCommandInterpreter().HandleCommand("script import " + _REGISTRATION, result)
+    if not result.Succeeded():
+        raise _RenderError(result.GetError() or "cannot import LLDB providers")
     category = debugger.GetCategory(_REGISTRATION)
     if category.IsValid():
         debugger.DeleteCategory(_REGISTRATION)
@@ -448,11 +467,11 @@ def __lldb_init_module(debugger, _dictionary):
     for regex, (has_summary, has_synthetic) in providers.items():
         specifier = lldb.SBTypeNameSpecifier(regex, True)
         if has_summary:
-            summary = lldb.SBTypeSummary.CreateWithFunctionName(__name__ + "._summary", flags)
+            summary = lldb.SBTypeSummary.CreateWithFunctionName(_REGISTRATION + "._summary", flags)
             if not category.AddTypeSummary(specifier, summary):
                 raise _RenderError("cannot register LLDB summary for " + regex)
         if has_synthetic:
-            synthetic = lldb.SBTypeSynthetic.CreateWithClassName(__name__ + "._Synthetic", flags)
+            synthetic = lldb.SBTypeSynthetic.CreateWithClassName(_REGISTRATION + "._Synthetic", flags)
             if not category.AddTypeSynthetic(specifier, synthetic):
                 raise _RenderError("cannot register LLDB synthetic for " + regex)
     category.SetEnabled(True)

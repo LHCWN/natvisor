@@ -2,10 +2,19 @@ const child = (name, value, type = "int") => [name, type, String(value)];
 const indexed = (values) => values.map((value, index) => child(`[${index}]`, value));
 const scenario = (variable, summary, children = [], extra = {}) => ({ variable, summary, children, ...extra });
 
-export function expectations(windows, view = "") {
+export function expectations(windows, view = "", stringView = false) {
   const pointerDifference = windows ? "long long" : "long";
   const size = windows ? "unsigned long long" : "unsigned long";
   return [
+    scenario("scalar_edges", "sum=1099511627779; sign bit=-2147483648", [
+      child("sum", 1099511627779, "unsigned long long"),
+      child("sign bit", -2147483648), child("signed pointer", 17), child("renamed bits", -2),
+    ]),
+    scenario("shift_overflow", "^\\[natvisor .*: signed integer overflow", [], { summaryRegex: true }),
+    scenario("incompatible_formats", '"ok"'),
+    scenario("compatible_fault", "^\\[natvisor .*: (?:.*null|invalid indexed address)", [], { summaryRegex: true }),
+    scenario("reachable_displays", stringView ? "hi" : "first 23"),
+    scenario("text_priority", stringView ? "hi" : "text fallback"),
     scenario("basic", "{number=37, n<40}", [child("number", 37), child("literal", 42)]),
     scenario("negative", "{number=-3, n<40}", [child("number", -3)]),
     scenario("zero", "zero", [child("number", 0)]),
@@ -47,7 +56,7 @@ export function expectations(windows, view = "") {
     scenario("numeric", "float=1.5, flag=1", [child("real", 1.5, "float"), child("flag", 1)]),
     scenario("minus_float", "float=-0.25, flag=-1", [child("real", -0.25, "float"), child("flag", -1)]),
     scenario("empty_expansion", "empty expansion"),
-    scenario("expanded", "wrapper", [child("number", 21), child("literal", 42)]),
+    scenario("expanded", "wrapper {number=21, n<40}", [child("number", 21), child("literal", 42)]),
     scenario("raw_expanded", "raw wrapper", [child("secret", 12)]),
     scenario("recursive", "recursive", [], { error: "nested expansion depth exceeded" }),
     scenario("missing", "^\\[natvisor .*:", [child("known", 5)], { summaryRegex: true }),

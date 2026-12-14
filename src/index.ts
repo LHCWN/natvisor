@@ -1,4 +1,4 @@
-import { emit } from "./codegen/generate.js";
+import { emit, fitsPython } from "./codegen/generate.js";
 import { analyzeSelection } from "./semantics.js";
 import { viewName } from "./frontend/expressions.js";
 import { parseSources } from "./frontend/xml.js";
@@ -77,7 +77,7 @@ function generate(target: Target, input: ParseResult, options: GenerationOptions
     code: "NV_OPTIONS", severity: "error", message, source: "<options>", line: 1, target,
   })));
 
-  const selection = analyzeSelection(rules, target);
+  const selection = analyzeSelection(rules, target, fitsPython);
   const { unsupported, validations } = selection;
   diagnostics.push(...selection.diagnostics);
   const unsafeSelection = rules.some((rule) => (rule.pattern === null && rule.type.trim()) || rule.alternatives.includes(null));

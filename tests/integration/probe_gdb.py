@@ -47,7 +47,7 @@ def probe(case):
 
 
 def report():
-    with open("cases.json", encoding="utf-8") as handle:
+    with open(globals().get("natvisor_cases_path", "cases.json"), encoding="utf-8") as handle:
         cases = json.load(handle)
     if cases["live"] and gdb.newest_frame().name() != "natvisor_stop":
         raise RuntimeError("expected breakpoint at natvisor_stop")

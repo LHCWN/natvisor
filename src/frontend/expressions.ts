@@ -51,7 +51,8 @@ export function parseExpression(
     const type = stream.slice(start, end).join(" ");
     if (!basicType.test(type) || type === "void") return undefined;
     const clean = type === "signed char" || type.startsWith("signed char ") ? type
-      : type.replace(/^signed /u, "").replace(/\b(short|long(?: long)?) int\b/u, "$1");
+      : type.replace(/^signed(?=$| \*)/u, "int").replace(/^signed /u, "")
+        .replace(/\b(short|long(?: long)?) int\b/u, "$1");
     return { type: clean, end };
   }
   function prefix(): Expression {

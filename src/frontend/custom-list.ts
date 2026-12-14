@@ -59,7 +59,7 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
     };
   }
 
-  function contents(nodes: readonly Element[], depth: number, inLoop: boolean): CustomStatement[] {
+  function contents(nodes: readonly Element[], depth: number, loopDepth: number): CustomStatement[] {
     const result: CustomStatement[] = [];
     for (let i = 0; i < nodes.length; i++) {
       const node = nodes[i];
@@ -80,14 +80,19 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
         if (value) result.push({ kind: "yield", value, ...(name ? { name } : {}), ...frontend.guard(node, locals) });
       } else if (node.tag === "Loop") {
         frontend.check(node, attributes, false);
+        // CPython allows at most 20 statically nested loops in a function.
+        if (loopDepth === 20) {
+          invalid(node, "CustomListItems exceeds 20 nested loops");
+          continue;
+        }
         result.push({
-          kind: "loop", statements: contents(frontend.children(node, commands), depth + 1, true),
+          kind: "loop", statements: contents(frontend.children(node, commands), depth + 1, loopDepth + 1),
           ...frontend.guard(node, locals),
         });
       } else if (node.tag === "Break") {
         frontend.check(node, attributes, false);
         frontend.children(node, []);
-        if (!inLoop) invalid(node, "Break requires an enclosing Loop");
+        if (!loopDepth) invalid(node, "Break requires an enclosing Loop");
         else result.push({ kind: "break", ...frontend.guard(node, locals) });
       } else if (node.tag === "If") {
         const choices = [];
@@ -98,7 +103,7 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
           frontend.check(branch, permitted, false);
           if (!isElse && !branch.attributes.has("Condition")) invalid(branch, "If and Elseif require Condition");
           choices.push({
-            statements: contents(frontend.children(branch, commands), depth + 1, inLoop),
+            statements: contents(frontend.children(branch, commands), depth + 1, loopDepth),
             ...frontend.guard(branch, locals),
           });
           const following = nodes[i + 1];
@@ -145,7 +150,7 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
     }
     cursor++;
   }
-  const statements = contents(nodes.slice(cursor), 0, false);
+  const statements = contents(nodes.slice(cursor), 0, 0);
   return { kind: "custom", binding, variables, statements, ...(size ? { size } : {}),
     ...(maxItems !== undefined ? { maxItems } : {}), ...guard };
 }

@@ -6,23 +6,23 @@ The release was tested in x86-64 WSL 2. The debuggers loaded generated Python wi
 | --- | --- |
 | Clean npm install, TypeScript build, and declarations | PASS |
 | Isolated TypeScript consumer installed from `natvisor-0.3.0.tgz` | PASS |
-| Unit and golden tests | 205 PASS. V8 measured 98.58% of core lines and 92.97% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
-| ELF/DWARF 4 with GCC 13.3.0 | 68 PASS in GDB and 68 PASS in LLDB |
-| ELF/DWARF 4 with Clang 21.0.0 | 68 PASS in GDB and 68 PASS in LLDB |
-| Named `debug` view with GCC | 68 PASS in each debugger, including nested view selection |
+| Unit and golden tests | 209 PASS. V8 measured 98.65% of core lines and 92.91% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
+| ELF/DWARF 4 with GCC 13.3.0 | 76 PASS in GDB and 78 PASS in LLDB, including the freestanding i386 C fixture |
+| ELF/DWARF 4 with Clang 18.1.3 | 76 PASS in GDB and 78 PASS in LLDB |
+| Named `debug` view with GCC and `StringView` enabled | 76 PASS in GDB and 78 PASS in LLDB, including nested view selection and summary priority |
 | An array of 100,000 elements | Summary plus the first ten children required exactly ten indexed reads per backend. LLDB reported the full count and the probe requested the tenth child first. |
-| Formatter reload | PASS in both debuggers. GDB retained one registration and LLDB continued to expose expected summaries and synthetic children. |
+| Formatter registration and reload | PASS in both debuggers. GDB matched C structs and unions and retained one registration on reload. LLDB exposed summaries and children from both bundles after importing two files with the same basename. |
 | Live inferior under managed WSL | BLOCKED. GDB was denied `ptrace`, and LLDB could not complete the debug server handshake. Breakpoint refresh after `continue` has not been verified here. |
 
 ## Real-project corpus
 
-Translation totals count source rules accepted in `partial` mode per backend. Formatter imports and object checks are recorded separately.
+Translation totals count source rules accepted in `partial` mode per backend. The implicit nested summary check makes partial generation more conservative when the Natvis source leaves an expression's type unknown. Rules that may need an excluded aggregate summary now report `NV_DEPENDENCY`. See [translation troubleshooting](troubleshooting.md#translation-failures-in-real-sources).
 
 | Input | Translation and import | Objects exercised |
 | --- | --- | --- |
-| LLVM at `d9e90fd83ac2` | 15 of 34 original rules accepted per backend | The original LLVM Natvis was loaded in GDB and LLDB. Each verified three `llvm::ArrayRef<int>` states and three `llvm::StringRef` states, including an embedded NUL. All six passed in both ordinary and `StringView` modes. |
-| Clang at the same LLVM revision | 13 of 96 original rules accepted per backend | Translation only. A Clang object fixture has not been run. |
-| Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 160 of 242 rules accepted per backend, up from 144 in 0.2.0 on the same file. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
+| LLVM at `d9e90fd83ac2` | 7 of 34 original rules accepted per backend | The original LLVM Natvis was loaded in GDB and LLDB. Each verified three `llvm::ArrayRef<int>` states and three `llvm::StringRef` states, including an embedded NUL. All six passed in both ordinary and `StringView` modes. |
+| Clang at the same LLVM revision | 5 of 96 original rules accepted per backend | Translation only. A Clang object fixture has not been run. |
+| Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 79 of 242 rules accepted per backend. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
 | Pinned Microsoft STL release `vs-2022-17.14` | BLOCKED. The checkout was unavailable in this session. | Vector, array, and optional scenarios are planned. |
 | Pinned GLM checkout | BLOCKED. The checkout was unavailable in this session. | Float vector scenarios are planned. The published rules combine `CustomListItems` with additional features such as `Synthetic` and floating-point expressions. |
 | nlohmann/json v3.12.0 | BLOCKED. The checkout was unavailable in this session. | Null, Boolean, and signed integer cases are planned. The published Natvis also contains STL-dependent object and array expansions. |
@@ -35,7 +35,7 @@ See [troubleshooting by rule](troubleshooting.md#translation-failures-in-real-so
 
 | Profile | Status |
 | --- | --- |
-| A and B — CLANG64 PE/DWARF in GDB and LLDB | BLOCKED in the managed WSL session at Windows interop. The CI jobs are defined. |
+| A and B — CLANG64 PE/DWARF in GDB and LLDB | A GitHub Actions run passed 70 live GDB scenarios with the original fixture. LLDB 23.1.7 loaded the formatters, stopped at the breakpoint, and printed the expected summary. The probe then rejected the stop based on the frame name. The probe now checks the breakpoint ID and the native rerun remains pending. |
 | C — UCRT64 PE/DWARF in GDB | BLOCKED at Windows interop. The CI job is defined. |
 | D — MSVC PE/PDB in LLDB | BLOCKED at native process startup. PDB support remains unverified. |
 | E — MSVC PDB in Visual Studio Watch | BLOCKED at native process startup. The Visual Studio oracle comparison is pending. |

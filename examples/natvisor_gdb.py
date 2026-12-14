@@ -40,6 +40,21 @@ def _natvisor_install():
     )
 
 
+    def _abi_integer_type(context, signed, width):
+        name = "ptrdiff_t" if signed else "size_t"
+        for spelling in (name, "std::" + name):
+            tp = _typedef_type(context, spelling)
+            if tp is not None and _type_kind(tp) == "int" and not _is_enum(tp) and _type_size(tp) == width:
+                if _int_type(tp)[1] == signed:
+                    return tp
+        # Without typedef metadata, use the usual ILP32, LP64 or LLP64 type.
+        for pair in _integer_types:
+            tp = _named_type(context, pair[0] if signed else pair[1])
+            if _type_size(tp) == width:
+                return tp
+        raise _RenderError("no integer type matches the target pointer width")
+
+
     def _fits(number, bits, signed):
         limit = 1 << (bits - signed)
         return (-limit if signed else 0) <= number < limit
@@ -89,6 +104,7 @@ def _natvisor_install():
 
 
     def _promote(context, tp):
+        tp = _integer_base(tp)
         bits, signed, rank = _int_type(tp)
         if rank < 2:
             int_type = _named_type(context, "int")
@@ -271,7 +287,14 @@ def _natvisor_install():
             bits, signed, _ = _int_type(tp)
             if b < 0 or b >= bits or (op == "<<" and signed and a < 0):
                 raise _RenderError("invalid C++ shift")
-            return _make_int(context, a << b if op == "<<" else a >> b, tp)
+            if op == ">>":
+                return _make_int(context, a >> b, tp)
+            shifted = a << b
+            # C++17 permits a nonnegative signed operand to shift into the sign
+            # bit if the result fits in the corresponding unsigned type.
+            if signed and not _fits(shifted, bits, False):
+                raise _RenderError("signed integer overflow")
+            return _make_int(context, shifted, tp, wrap=True)
         tp = _usual(context, _type(left), _type(right))
         a, b = _converted(a, tp), _converted(b, tp)
         if op == "==":
@@ -354,14 +377,36 @@ def _natvisor_install():
         raise _RenderError("no summary for nested visualization in view " + (view or "<default>"))
 
 
-    def _text(value, specification, length):
+    _string_formats = ("s", "sb", "s8", "s8b", "su", "sub", "s32", "s32b")
+
+
+    def _string_width(element_type, specification):
         width = 2 if specification in ("su", "sub") else 4 if specification.startswith("s32") else 1
+        _int_type(element_type)
+        if _type_size(element_type) != width:
+            raise _RenderError("string format and element width disagree")
+        return width
+
+
+    def _display_type(tp, specification):
+        if specification in _string_formats:
+            _string_width(_index_type(tp), specification)
+        elif specification == "array":
+            _type_size(_index_type(tp))
+        elif specification == "en":
+            if not _is_enum(tp):
+                raise _RenderError("en requires an enum value")
+            _int_type(tp)
+        elif _type_kind(tp) != ("float" if specification in ("g", "e", "f") else "pointer"):
+            _int_type(tp)
+
+
+    def _text(value, specification, length):
+        element_type, available = _element_type(value)
+        width = _string_width(element_type, specification)
         encoding = "utf-16-le" if width == 2 else "utf-32-le" if width == 4 else (
             "utf-8" if specification.startswith("s8") else "latin-1")
         data = bytearray()
-        element_type, available = _element_type(value)
-        if _type_size(element_type) != width:
-            raise _RenderError("string format and element width disagree")
         limit = _MAX_STRING_BYTES // width
         if length is not None and (length < 0 or (available is not None and length > available)):
             raise _RenderError("invalid string length")
@@ -378,7 +423,7 @@ def _natvisor_install():
 
 
     def _format(context, value, specification, length=None, view=_DEFAULT_VIEW, depth=0):
-        if specification in ("s", "sb", "s8", "s8b", "su", "sub", "s32", "s32b"):
+        if specification in _string_formats:
             return _text(value, specification, length)
         if specification == "array":
             _, available = _element_type(value)
@@ -487,6 +532,7 @@ def _natvisor_install():
 
 
     def _int_type(tp):
+        tp = _integer_base(tp)
         if _type_kind(tp) not in ("int", "bool") or tp.sizeof > 8:
             raise _RenderError("expected an integer no wider than 64 bits")
         if tp.code == gdb.TYPE_CODE_BOOL:
@@ -496,6 +542,10 @@ def _natvisor_install():
 
     def _is_enum(tp):
         return tp.code == gdb.TYPE_CODE_ENUM
+
+
+    def _integer_base(tp):
+        return tp.target().strip_typedefs().unqualified() if _is_enum(tp) else tp
 
 
     def _enum_type(context, name):
@@ -602,12 +652,14 @@ def _natvisor_install():
 
     def _size_type(context, signed=False):
         width = _type_size(_named_type(context, "void *"))
-        for pair in reversed(_integer_types[:2]):
-            name = pair[0] if signed else pair[1]
-            tp = _named_type(context, name)
-            if tp.sizeof == width:
-                return tp
-        return _named_type(context, "long long" if signed else "unsigned long long")
+        return _abi_integer_type(context, signed, width)
+
+
+    def _typedef_type(_context, name):
+        try:
+            return gdb.lookup_type(name).strip_typedefs().unqualified()
+        except gdb.error:
+            return None
 
 
     def _make(context, tp, number):
@@ -676,7 +728,7 @@ def _natvisor_install():
 
     def _type_name(value):
         tp = _layout_type(value)
-        return str(tp) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
+        return (tp.name or tp.tag) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
 
     def _count(value):
         size = _integer(value)
@@ -827,7 +879,7 @@ def _natvisor_install():
                 return
 
     def _summary_0(value, view=_DEFAULT_VIEW, depth=0, text=False):
-        return "(" + _format(value, _member(value, "x"), "", None, view, depth) + ", " + _format(value, _member(value, "y"), "", None, view, depth) + ")"
+        return "".join(("(", _format(value, _member(value, "x"), "", None, view, depth), ", ", _format(value, _member(value, "y"), "", None, view, depth), ")"))
 
     def _children_0(value, depth, budget, view=_DEFAULT_VIEW):
         yield (1, lambda i: ("x", _member(value, "x")), lambda i: "x")

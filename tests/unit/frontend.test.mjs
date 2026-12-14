@@ -43,6 +43,13 @@ test("qualified enums, named views and additional scalar formats", () => {
   assert.equal(parseExpression("x,Hb").format, "Xb");
 });
 
+test("signed casts preserve the pointer suffix and distinguish signed char", () => {
+  for (const [spelling, canonical] of [["signed *", "int *"], ["signed **", "int * *"],
+    ["signed", "int"], ["signed char *", "signed char *"], ["signed long int *", "long *"]]) {
+    assert.equal(parseExpression(`(${spelling})value`).expression.type, canonical);
+  }
+});
+
 const invalidExpressions = [
   "", "a=", "a += 1", "x; import os", "a.b()", "a()", "f(x, y)", "a[", "a[]", "a]", "a.", "a->",
   "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2", '"text"', "a::", "sizeof(value)",
@@ -153,6 +160,39 @@ test("a skipped overlap and an expansion dependency require skipping related rul
   assert.equal(result.status, "partial");
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "skipped", "accepted", "accepted"]);
   assert.ok(result.diagnostics.some((diagnostic) => diagnostic.code === "NV_DEPENDENCY"));
+});
+
+test("partial mode excludes possible implicit nested summaries", () => {
+  const xml = [
+    type(display("{unsupported()}"), "Child"),
+    type(display("{child}"), "Parent"),
+    type(display("{count}") + display("{child}"), "UncertainFirst"),
+    type(display("first") + display("{child}"), "UnreachableNestedSummary"),
+    type(display("{count}", 'Condition="count &gt; 0"'), "ScalarCondition"),
+    type(display("{count}", 'Condition="!(other &amp;&amp; count)"'), "ShortCircuit"),
+    type(display("{count,d} {(int)count} {count + 1}"), "ExplicitScalar"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial");
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+      ["skipped", "skipped", "skipped", "accepted", "accepted", "skipped", "accepted"]);
+    assert.equal(result.coverage.rules[1].diagnostics[0].code, "NV_DEPENDENCY");
+  }
+});
+
+test("generation rejects Python expression nesting after lowering", () => {
+  const unary = type(display(`{${"!".repeat(210)}1}`), "DeepUnary");
+  const members = type(display(`{head${"-&gt;next".repeat(101)}}`), "DeepMembers");
+  const reachable = type(display(`{${"!".repeat(197)}1}`), "WithinLimit");
+  for (const target of ["gdb", "lldb"]) {
+    const strict = generate(unary, undefined, target);
+    assert.equal(strict.status, "failure");
+    assert.equal(strict.diagnostics[0].code, "NV_EXPRESSION_LIMIT");
+    const partial = generate(unary + members + reachable, { mode: "partial" }, target);
+    assert.equal(partial.status, "partial");
+    assert.deepEqual(partial.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
+  }
 });
 
 test("malformed documents cannot succeed in partial mode", () => {
@@ -351,6 +391,16 @@ test("template partial specializations have precedence over an enclosing wildcar
   assert.equal(generate(specific + incomparable).status, "failure");
 });
 const custom = (text, attrs = "") => type(expand('<CustomListItems ' + attrs + '>' + text + '</CustomListItems>'));
+test("custom loops respect Python's static block limit through conditional branches", () => {
+  const loops = (count) => custom("<Loop>".repeat(count - 1) +
+    '<If Condition="true"><Loop><Item>1</Item></Loop></If>' + "</Loop>".repeat(count - 1));
+  for (const target of ["gdb", "lldb"]) {
+    assert.equal(generate(loops(20), undefined, target).status, "success");
+    const result = generate(loops(21), undefined, target);
+    assert.equal(result.status, "failure");
+    assert.ok(result.diagnostics.some(({ code, message }) => code === "NV_CUSTOM_LIST" && message.includes("20 nested loops")));
+  }
+});
 for (const [text, attrs, diagnostic] of [
   ['<Exec>i = 10</Exec>', '', "NV_CUSTOM_LIST"],
   ['<Variable Name="i" InitialValue="0"/><Exec>object.field = i</Exec>', '', "NV_CUSTOM_LIST"],
@@ -378,7 +428,7 @@ test("custom expansion emits structured flow and only local assignment", () => {
   assert.equal(result.status, "success");
   assert.match(result.code, /while _truth/);
   assert.match(result.code, /_locals\[0\] = _assign_local/);
-  assert.match(result.code, /yield "i-" \+ _format/);
+  assert.match(result.code, /yield ""\.join\(\("i-", _format/);
   assert.doesNotMatch(result.code, /\b(?:exec|eval|set_value|SetValueFromCString)\(/u);
 });
 

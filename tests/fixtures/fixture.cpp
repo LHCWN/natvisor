@@ -110,6 +110,32 @@ StuckLoop stuck{0};
 struct LimitedLoop { int state; };
 LimitedLoop limited{11};
 
+enum WideEnum : unsigned long long { WideValue = 1ULL << 40 };
+struct ScalarEdges {
+    unsigned int three;
+    WideEnum wide;
+    int integer;
+    unsigned int padding : 2;
+    signed int bits : 3;
+    unsigned int rest : 3;
+};
+ScalarEdges scalar_edges{3, WideValue, 17, 3, -2, 7};
+struct ShiftOverflow { int n; };
+ShiftOverflow shift_overflow{2};
+
+struct OptionalFormats {
+    int number;
+    char narrow[3];
+    char16_t wide[3];
+    char *pointer;
+};
+OptionalFormats incompatible_formats{11, "ok", u"no", nullptr},
+                compatible_fault{12, "ok", u"no", nullptr};
+struct ReachableDisplays { int n; char text[3]; };
+ReachableDisplays reachable_displays{23, "hi"};
+struct TextPriority { char text[3]; };
+TextPriority text_priority{"hi"};
+
 extern "C" NOINLINE void natvisor_stop() {
     volatile int keep = basic.n;
     (void)keep;

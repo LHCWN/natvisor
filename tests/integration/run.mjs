@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, copyFileSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { generateGdb, generateLldb, parseNatvis } from "natvisor";
@@ -34,7 +34,7 @@ const items = llvm ? [
   { variable: "binary_ref", summary: stringView ? "a\\0b" : '"a\\u0000b"', children: [
     ["[size]", "unsigned long", "3"], ["[0]", "char", "97"], ["[1]", "char", "0"], ["[2]", "char", "98"],
   ] },
-] : expectations(windows, view);
+] : expectations(windows, view, stringView);
 const timeout = Number(process.env.NATVISOR_TIMEOUT_MS ?? 60_000);
 mkdirSync(directory, { recursive: true });
 
@@ -71,13 +71,21 @@ async function run(log, file, args, allowedStderr = () => false) {
   }
   const stdout = readFileSync(stdoutPath, "utf8");
   const stderr = readFileSync(stderrPath, "utf8");
-  writeFileSync(join(directory, log + ".log"), JSON.stringify([file, ...args]) + "\n" +
+  const logPath = join(directory, log + ".log");
+  writeFileSync(logPath, JSON.stringify([file, ...args]) + "\n" +
     stdout + stderr + (result.error ? String(result.error) : ""));
   if (result.error || result.status !== 0) {
-    throw Error(`${log} failed (${result.error?.message ?? result.status ?? result.signal}). See ${directory}/${log}.log`);
+    // Keep the failing command and diagnostic visible in CI without dumping
+    // whole machine-readable probe reports into the console.
+    const tail = (output) => output.split(/\r?\n/u)
+      .filter((line) => line.trim() && !line.startsWith("NATVISOR_JSON ")).slice(-12).join("\n");
+    throw Error([
+      `${log} failed (${result.error?.message ?? result.status ?? result.signal}). See ${logPath}`,
+      tail(stdout), tail(stderr),
+    ].filter(Boolean).join("\n"));
   }
   for (const line of stderr.split(/\r?\n/u)) {
-    if (line && !allowedStderr(line)) throw Error(`Unexpected stderr in ${log}. See ${directory}/${log}.log`);
+    if (line && !allowedStderr(line)) throw Error(`Unexpected stderr in ${log}. See ${logPath}\n${line}`);
   }
   return stdout;
 }
@@ -89,10 +97,23 @@ const fixtureFlags = llvm ? [`-DLLVM_CHECKOUT=${llvmCheckout}`, `-DLLVM_BUILD=${
 await run("configure", cmake, ["-S", fixture, "-B", build, "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Debug", ...compiler, ...fixtureFlags]);
 await run("build", cmake, ["--build", build]);
 const executable = join(build, `natvisor_fixture${windows ? ".exe" : ""}`);
+const abiExecutable = join(build, "natvisor_abi_i386");
 const natvis = llvm ? "llvm/utils/LLVMVisualizers/llvm.natvis" : "fixture.natvis";
 const source = readFileSync(join(llvm ? llvmCheckout : fixture, natvis), "utf8");
 const parsed = parseNatvis([{ name: natvis, text: source }]);
 const results = {};
+
+function observationsFrom(output) {
+  return output.split(/\r?\n/u).filter((line) => line.startsWith("NATVISOR_JSON "))
+    .map((line) => JSON.parse(line.slice("NATVISOR_JSON ".length)));
+}
+
+function checkPython(log, script) {
+  return run(log, process.env.NATVISOR_PYTHON || (windows ? "python" : "python3"), [
+    "-c", "import ast, pathlib, sys; source = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'); ast.parse(source, feature_version=(3,9)); compile(source, sys.argv[1], 'exec')", script,
+  ]);
+}
+
 async function testDebugger(target) {
   const generate = target === "gdb" ? generateGdb : generateLldb;
   const result = generate(parsed, {
@@ -104,9 +125,7 @@ async function testDebugger(target) {
   writeFileSync(join(directory, script), result.code);
   writeFileSync(join(directory, `coverage_${target}.json`), JSON.stringify(result.coverage, null, 2) + "\n");
   copyFileSync(join(root, "tests", "integration", probe), join(directory, probe));
-  await run(`syntax_${target}`, process.env.NATVISOR_PYTHON || (windows ? "python" : "python3"), [
-    "-c", "import ast, pathlib, sys; source = pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'); ast.parse(source, feature_version=(3,9)); compile(source, sys.argv[1], 'exec')", script,
-  ]);
+  await checkPython(`syntax_${target}`, script);
   writeFileSync(join(directory, "cases.json"), JSON.stringify({
     items: items.map(({ variable, sample, raw, lookup }) => ({ variable, sample, raw, lookup: lookup?.[0] })), live,
   }));
@@ -114,12 +133,12 @@ async function testDebugger(target) {
   const gdb = target === "gdb";
   const command = gdb ? (process.env.NATVISOR_GDB || "gdb") : (process.env.NATVISOR_LLDB || "lldb");
   await run(`version_${target}`, command, ["--version"]);
-  const argumentsFor = (commands) => gdb
-    ? ["-nx", "-batch", "-iex", "set auto-load off", executable, ...commands.flatMap((item) => ["-ex", item])]
-    : ["--no-lldbinit", "--batch", executable, ...commands.flatMap((item) => ["-o", item])];
+  const argumentsFor = (commands, program = executable) => gdb
+    ? ["-nx", "-batch", "-iex", "set auto-load off", program, ...commands.flatMap((item) => ["-ex", item])]
+    : ["--no-lldbinit", "--batch", program, ...commands.flatMap((item) => ["-o", item])];
   const launch = !live ? [] : gdb
     ? ["set disable-randomization off", "break natvisor_stop", "run"]
-    : ["settings set target.disable-aslr false", "breakpoint set -n natvisor_stop", "run"];
+    : ["settings set target.disable-aslr false", "breakpoint set -n natvisor_stop -N natvisor_fixture_stop", "run"];
   const imports = gdb ? [`source ${script}`, `source ${script}`] : [
     `command script import ${script}`, `command script import -r ${script}`, `command script import ${probe}`,
   ];
@@ -139,8 +158,7 @@ async function testDebugger(target) {
     line.startsWith("[natvisor ") || (live && windows && line.startsWith("warning:")));
   assert.ok(output.includes(llvm ? "[7]" : "number=37"), `${target} did not show the generated summary in its CLI`);
   if (!llvm) assert.ok(output.includes("raw = 99"), `${target} did not show the raw fallback in its CLI`);
-  const observations = output.split(/\r?\n/u).filter((line) => line.startsWith("NATVISOR_JSON "))
-    .map((line) => JSON.parse(line.slice("NATVISOR_JSON ".length)));
+  const observations = observationsFrom(output);
   assert.equal(observations.length, live ? 2 : 1, `${target} reports`);
   const log = readFileSync(join(directory, target + ".log"), "utf8");
   function compare(actual, expected) {
@@ -159,7 +177,67 @@ async function testDebugger(target) {
   }
   compare(observations[0], items);
   if (live) compare(observations[1], afterResume);
-  const scenarios = items.length + (live ? afterResume.length : 0);
+  let scenarios = items.length + (live ? afterResume.length : 0);
+
+  if (!llvm) {
+    const wrap = (body) => `<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">${body}</AutoVisualizer>`;
+    const limited = generate(parseNatvis([{ name: "nesting.natvis", text: wrap(
+      `<Type Name="Limits"><DisplayString>{${"!".repeat(197)}1}</DisplayString><Expand><CustomListItems>
+        ${"<Loop>".repeat(20)}<Item>1</Item>${"</Loop>".repeat(20)}
+      </CustomListItems></Expand></Type>`,
+    ) }]));
+    assert.equal(limited.status, "success", JSON.stringify(limited.diagnostics));
+    const limitedScript = `nesting_${target}.py`;
+    writeFileSync(join(directory, limitedScript), limited.code);
+    await checkPython(`syntax_nesting_${target}`, limitedScript);
+
+    if (existsSync(abiExecutable)) {
+      const abiNatvis = "abi_i386.natvis";
+      const abi = generate(parseNatvis([{ name: abiNatvis, text: readFileSync(join(fixture, abiNatvis), "utf8") }]));
+      assert.equal(abi.status, "success", JSON.stringify(abi.diagnostics));
+      const abiScript = `abi_i386_${target}.py`;
+      writeFileSync(join(directory, abiScript), abi.code);
+      const abiCases = [
+        { variable: "abi_struct", summary: "i386 ABI", children: [
+          ["sizeof", "unsigned int", "4"], ["compiled size", "unsigned int", "4"],
+          ["difference", "int", "2"], ["compiled difference", "int", "2"],
+        ] },
+        { variable: "abi_union", summary: "union 17", children: [] },
+      ];
+      const abiCasesPath = "cases_abi_i386.json";
+      writeFileSync(join(directory, abiCasesPath), JSON.stringify({ items: abiCases, live: false }));
+      const abiCommands = gdb
+        ? ["set language c", `source ${abiScript}`, `python natvisor_cases_path = "${abiCasesPath}"`, check]
+        : [`command script import ${abiScript}`, `command script import ${probe}`, `${check} ${abiCasesPath}`];
+      const abiOutput = await run(`abi_i386_${target}`, command, argumentsFor(abiCommands, abiExecutable));
+      compare(observationsFrom(abiOutput)[0], abiCases);
+      scenarios += abiCases.length;
+    }
+
+    if (!gdb) {
+      const bundle = (folder, type, field) => {
+        const data = generate(parseNatvis([{ name: folder + ".natvis", text: wrap(
+          `<Type Name="${type}"><DisplayString>${folder} {${field}}</DisplayString>
+          <Expand><Item Name="${folder} child">${field}</Item></Expand></Type>`,
+        ) }]));
+        assert.equal(data.status, "success", JSON.stringify(data.diagnostics));
+        mkdirSync(join(directory, folder), { recursive: true });
+        const path = join(folder, "formatters.py");
+        writeFileSync(join(directory, path), data.code);
+        return `command script import "${path}"`;
+      };
+      const first = { variable: "basic", summary: "first_bundle 37", children: [["first_bundle child", "int", "37"]] };
+      const second = { variable: "legacy", summary: "second_bundle 21", children: [["second_bundle child", "int", "21"]] };
+      const bundleCasesPath = "cases_shared_basename.json";
+      writeFileSync(join(directory, bundleCasesPath), JSON.stringify({ items: [first, second], live: false }));
+      const bundles = [bundle("first_bundle", "Basic", "n"), bundle("second_bundle", "LegacyLayout", "previous")];
+      const bundleOutput = await run("shared_basename_lldb", command, argumentsFor([
+        ...bundles, `command script import ${probe}`, `${check} ${bundleCasesPath}`,
+      ]));
+      compare(observationsFrom(bundleOutput)[0], [first, second]);
+      scenarios += 2;
+    }
+  }
   console.log(`${target} PASS ${scenarios} scenarios (${live ? "live" : "ELF globals"})`);
   return { status: "PASS", scenarios };
 }

@@ -55,14 +55,23 @@ def probe(target, case):
     return result
 
 
-def report(debugger):
-    with open("cases.json", encoding="utf-8") as handle:
+def at_fixture_breakpoint(target, thread):
+    if thread.GetStopReason() != lldb.eStopReasonBreakpoint:
+        return False
+    # LLDB reports breakpoint and location IDs in pairs.
+    return any(
+        target.FindBreakpointByID(thread.GetStopReasonDataAtIndex(index)).MatchesName("natvisor_fixture_stop")
+        for index in range(0, thread.GetStopReasonDataCount(), 2)
+    )
+
+
+def report(debugger, path):
+    with open(path, encoding="utf-8") as handle:
         cases = json.load(handle)
     target = debugger.GetSelectedTarget()
     if cases["live"]:
-        process = target.GetProcess()
-        thread = process.GetSelectedThread()
-        if thread.GetStopReason() != lldb.eStopReasonBreakpoint or thread.GetFrameAtIndex(0).GetFunctionName() != "natvisor_stop":
+        thread = target.GetProcess().GetSelectedThread()
+        if not at_fixture_breakpoint(target, thread):
             raise RuntimeError("expected breakpoint at natvisor_stop")
     results = []
     for item in cases["items"]:
@@ -91,6 +100,6 @@ def __lldb_init_module(debugger, _dictionary):
 
 def command(debugger, args, result, _dictionary):
     try:
-        report(debugger)
+        report(debugger, args.strip() or "cases.json")
     except RuntimeError as error:
         result.SetError(str(error))

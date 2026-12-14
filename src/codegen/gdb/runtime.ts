@@ -57,6 +57,7 @@ def _type_size(tp):
 
 
 def _int_type(tp):
+    tp = _integer_base(tp)
     if _type_kind(tp) not in ("int", "bool") or tp.sizeof > 8:
         raise _RenderError("expected an integer no wider than 64 bits")
     if tp.code == gdb.TYPE_CODE_BOOL:
@@ -66,6 +67,10 @@ def _int_type(tp):
 
 def _is_enum(tp):
     return tp.code == gdb.TYPE_CODE_ENUM
+
+
+def _integer_base(tp):
+    return tp.target().strip_typedefs().unqualified() if _is_enum(tp) else tp
 
 
 def _enum_type(context, name):
@@ -172,12 +177,14 @@ def _named_type(context, name):
 
 def _size_type(context, signed=False):
     width = _type_size(_named_type(context, "void *"))
-    for pair in reversed(_integer_types[:2]):
-        name = pair[0] if signed else pair[1]
-        tp = _named_type(context, name)
-        if tp.sizeof == width:
-            return tp
-    return _named_type(context, "long long" if signed else "unsigned long long")
+    return _abi_integer_type(context, signed, width)
+
+
+def _typedef_type(_context, name):
+    try:
+        return gdb.lookup_type(name).strip_typedefs().unqualified()
+    except gdb.error:
+        return None
 
 
 def _make(context, tp, number):
@@ -246,7 +253,7 @@ def _raw_segment(value):
 
 def _type_name(value):
     tp = _layout_type(value)
-    return str(tp) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
+    return (tp.name or tp.tag) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
 `;
 
 export const gdbRegistration = String.raw`

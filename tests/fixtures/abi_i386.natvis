@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Type Name="AbiStruct">
+    <DisplayString>i386 ABI</DisplayString>
+    <Expand>
+      <Item Name="sizeof">sizeof(int)</Item>
+      <Item Name="compiled size">compiled_size</Item>
+      <Item Name="difference">last - first</Item>
+      <Item Name="compiled difference">compiled_difference</Item>
+    </Expand>
+  </Type>
+  <Type Name="AbiUnion">
+    <DisplayString>union {n}</DisplayString>
+    <Expand/>
+  </Type>
+</AutoVisualizer>

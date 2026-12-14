@@ -1,6 +1,6 @@
 # Validated environment
 
-The 0.3.0 release and the local runner were exercised on x86-64 Ubuntu 24.04 under WSL 2, kernel `6.6.87.2-microsoft-standard-WSL2`. The toolchain included Node.js 24.12.0, npm 11.6.2, TypeScript 5.9.3, saxes 6.0.0, Python 3.12.3, GCC 13.3.0, Clang 21.0.0, CMake 3.28.3, and Ninja 1.11.1.
+The 0.3.0 release and the local runner were exercised on x86-64 Ubuntu 24.04 under WSL 2, kernel `6.6.87.2-microsoft-standard-WSL2`. The current verification used Node.js 24.12.0, npm 11.6.2, TypeScript 5.9.3, saxes 6.0.0, Python 3.12.3, GCC 13.3.0, Clang 18.1.3, CMake 3.28.3, and Ninja 1.11.1.
 
 GDB 15.0.50.20240403-git and the local LLDB 24.0.0git both loaded Python 3.12.3. The tests used a direct executable from a local LLVM build. The Swiftly launcher for `lldb` on `PATH` reported socket failures in this session. The fixture used x86-64 ELF/DWARF 4 with `-O0 -g -gdwarf-4 -fno-pie -no-pie`.
 

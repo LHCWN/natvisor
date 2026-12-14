@@ -25,7 +25,9 @@ pwsh -NoProfile -File scripts/test-windows.ps1 -MsysRoot C:\msys64 -Profile CLAN
 pwsh -NoProfile -File scripts/test-windows.ps1 -MsysRoot C:\msys64 -Profile UCRT64
 ```
 
-The CLANG64 profile runs GDB and LLDB against the same PE/DWARF 4 binary. The UCRT64 profile runs GDB against the GCC binary. GitHub Actions defines both profiles. The scripts save environment versions, generated Python, debugger commands, and logs under `artifacts/windows`.
+The CLANG64 profile runs GDB and LLDB against the same PE/DWARF 4 binary. The UCRT64 profile runs GDB against the GCC binary. GitHub Actions defines both profiles. The scripts save environment versions, generated Python, debugger commands, and logs under `artifacts/windows`. A failed subprocess prints its latest output in the job log. The `debugger-CLANG64` and `debugger-UCRT64` artifacts contain the full logs.
+
+The LLDB probe identifies both live stops by the name assigned to the breakpoint. The function name displayed in the backtrace can differ across debug formats. CLANG64 PE/DWARF displayed `::natvisor_stop()` in LLDB 23.1.7.
 
 For the MSVC/PDB profile, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
 

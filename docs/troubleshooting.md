@@ -2,6 +2,8 @@
 
 Start with the JSON report written by the test driver. It includes a diagnostic code, source file, XML line, rule ID, and the status of each rule. `strict` fails generation when a rule cannot be translated. `partial` emits independent rules and lists excluded rules and affected dependencies. Once a script is loaded, messages with a rule ID such as `[natvisor s1:t22: …]` identify a failure while inspecting a particular value.
 
+`NV_DEPENDENCY` can apply to an unformatted substitution such as `{child}`. An aggregate can require a summary from another rule and Natvis source alone may leave the field type unknown. A numeric format such as `{count,d}` makes the scalar requirement explicit. `NV_EXPRESSION_LIMIT` and the nested-loop `NV_CUSTOM_LIST` diagnostic flag input that would exceed the generated Python's parser or compiler limits.
+
 ## Translation failures in real sources
 
 These examples were observed with the original files. Line numbers refer to the inputs recorded in the [corpus report](results.md).
@@ -13,6 +15,7 @@ These examples were observed with the original files. Line numbers refer to the 
 | LLVM `llvm::Expected<*>`, line 196 | The rule casts through layout-specific aliases `storage_type` and `error_type`. These require C++ type lookup in the object's class scope. |
 | Installed Microsoft STL `std::error_category`, line 25 | `name()` is an inferior call and `Synthetic` requests an artificial child. Diagnostics are `NV_UNSUPPORTED_CALL` and `NV_ELEMENT`. The library executes neither an inferior call nor a proprietary visualizer callback. |
 | Installed Microsoft STL `std::array<*,*>`, line 1145 | The size expression uses `$T2` as a non-type template value. The current implementation resolves `$Tn` in type contexts such as `sizeof($T1)` and supported casts. |
+| Installed Microsoft STL `std::optional<*>`, line 126 | The display uses an unformatted substitution of the contained value. Its template argument can be an aggregate and require a rule excluded from partial generation, so the outer rule reports `NV_DEPENDENCY`. |
 | Installed Microsoft STL `std::vector<*>`, line 1266 | The generic rule has a dependency on an excluded overlapping specialization. Returning the generic view for all instances could change rule selection, so partial mode reports `NV_DEPENDENCY` and excludes that rule too. |
 | Installed Microsoft STL `std::unique_ptr<*>`, line 295 | The rule uses `SmartPointer`, which has dedicated debugger behavior outside the implemented subset. |
 | Installed Microsoft STL `std::tuple<*>`, lines 84 and 103 | The file combines views with `Synthetic` and nested class aliases such as `_Mybase::_Mybase`. Views are supported, while those artificial children and class-relative casts prevent these rules from compiling. |

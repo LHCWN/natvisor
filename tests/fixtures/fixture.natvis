@@ -80,7 +80,7 @@
   </Type>
   <Type Name="Numeric"><DisplayString>float={real,g}, flag={flag,d}</DisplayString></Type>
   <Type Name="Empty"><DisplayString>empty expansion</DisplayString><Expand/></Type>
-  <Type Name="Wrapper"><DisplayString>wrapper</DisplayString><Expand><ExpandedItem>item</ExpandedItem></Expand></Type>
+  <Type Name="Wrapper"><DisplayString>wrapper {item}</DisplayString><Expand><ExpandedItem>item</ExpandedItem></Expand></Type>
   <Type Name="RawWrapper"><DisplayString>raw wrapper</DisplayString><Expand><ExpandedItem>item,nd</ExpandedItem></Expand></Type>
   <Type Name="Recursive"><DisplayString>recursive</DisplayString><Expand><ExpandedItem>nested</ExpandedItem></Expand></Type>
   <Type Name="Missing"><DisplayString>{unknown}</DisplayString><Expand><Item Name="known">known</Item></Expand></Type>
@@ -198,4 +198,37 @@
       <Loop/>
     </CustomListItems></Expand>
   </Type>
+  <Type Name="ScalarEdges">
+    <DisplayString>sum={three + wide}; sign bit={1 &lt;&lt; 31}</DisplayString>
+    <Expand>
+      <Item Name="sum">three + wide</Item>
+      <Item Name="sign bit">1 &lt;&lt; 31</Item>
+      <Item Name="signed pointer">*((signed*)&amp;integer)</Item>
+      <Item Name="renamed bits">bits</Item>
+    </Expand>
+  </Type>
+  <Type Name="ShiftOverflow"><DisplayString>{n &lt;&lt; 31}</DisplayString><Expand/></Type>
+  <Type Name="OptionalFormats">
+    <DisplayString Optional="true">{number,s8}</DisplayString>
+    <DisplayString Optional="true">{wide,s8}</DisplayString>
+    <DisplayString Optional="true">{narrow,su}</DisplayString>
+    <DisplayString Optional="true" Condition="number == 12">{pointer,s8}</DisplayString>
+    <DisplayString Optional="true">{narrow,s8}</DisplayString>
+    <DisplayString>unexpected fallback</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="ReachableDisplays" Priority="High">
+    <DisplayString>first {n}</DisplayString>
+    <DisplayString>{missing_member}</DisplayString>
+    <StringView>text,s8</StringView>
+    <StringView>missing_member,s8</StringView>
+    <Expand/>
+  </Type>
+  <Type Name="ReachableDisplays" Priority="Low"><DisplayString>low priority</DisplayString></Type>
+  <Type Name="TextPriority" Priority="High">
+    <DisplayString>{missing_member}</DisplayString>
+    <StringView>text,s8</StringView>
+    <Expand/>
+  </Type>
+  <Type Name="TextPriority" Priority="Low"><DisplayString>text fallback</DisplayString><Expand/></Type>
 </AutoVisualizer>
