@@ -1,6 +1,6 @@
 import { SaxesParser } from "saxes";
 import type {
-  Candidate, Diagnostic, Display, DocumentData, Expansion, Expression, Format, Guard, Intrinsic, NatvisSource, Rule, ViewFilter,
+  Candidate, Diagnostic, Display, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, NatvisSource, Rule, ViewFilter,
 } from "../model.js";
 import { parseDisplay, parseExpression, viewName, type ResolveIntrinsic } from "./expressions.js";
 import { parseCustomList } from "./custom-list.js";
@@ -74,6 +74,7 @@ function readXml(source: NatvisSource, errors: Diagnostic[]): Element | undefine
 
 const viewAttributes = ["IncludeView", "ExcludeView"];
 const priorities = ["Low", "MediumLow", "Medium", "MediumHigh", "High"];
+const itemFormats: ReadonlySet<Format> = new Set(["d", "g", "e", "f"]);
 
 function parseRule(source: string, sourceIndex: number, id: string, node: Element): Rule {
   const diagnostics: Diagnostic[] = [];
@@ -124,6 +125,15 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
     if (result.format) throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported in this expression`);
     return result.expression;
+  }
+  function itemExpression(text: string, locals?: ReadonlyMap<string, number>): FormattedExpression {
+    const result = parseExpression(text, false, resolveIntrinsic, locals);
+    if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
+    if (result.length) throw new InputError("NV_FORMAT", "Item values do not support a length specifier");
+    if (result.format && !itemFormats.has(result.format)) {
+      throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported for Item values`);
+    }
+    return result;
   }
   function boolean(at: Element, name: string): boolean {
     const value = at.attributes.get(name);
@@ -181,8 +191,11 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       if (!name?.trim() || name.includes("{") || name.includes("}")) {
         issue(at, "NV_ITEM_NAME", "Item requires a non-empty static Name");
       }
-      const parsed = attempt(at, () => expression(at.text));
-      return name && parsed ? { kind: "item", name, value: parsed, ...guard(at) } : undefined;
+      const parsed = attempt(at, () => itemExpression(at.text));
+      return name && parsed ? {
+        kind: "item", name, value: parsed.expression,
+        ...(parsed.format ? { format: parsed.format } : {}), ...guard(at),
+      } : undefined;
     }
     if (at.tag === "ExpandedItem") {
       check(at, ["Condition", "Optional", ...viewAttributes], true);
@@ -201,6 +214,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       return parseCustomList(at, "_custom_" + id.replace(":", "_") + "_" + customOrdinal++, {
         check, children, issue, attempt,
         expression: (text, locals) => expression(text, false, resolveIntrinsic, locals),
+        item: (text, locals) => itemExpression(text, locals),
         display: (text, locals) => parseDisplay(text, resolveIntrinsic, locals),
         guard: (element, locals) => {
           const raw = element.attributes.get("Condition");

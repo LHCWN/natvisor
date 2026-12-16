@@ -7,12 +7,15 @@ import { loadCorpus, projects } from "./projects.mjs";
 
 function verifyGlmDiagnostics(coverage) {
   const expectations = [
-    ["glm::vec<1,*,*>", "NV_FORMAT"],
     ["glm::vec<2,float,*>", "NV_LOCAL_ADDRESS"],
     ["glm::vec<3,float,*>", "NV_LOCAL_ADDRESS"],
     ["glm::vec<3,float,*>", "NV_ELEMENT"],
     ["glm::vec<4,float,*>", "NV_LOCAL_ADDRESS"],
     ["glm::vec<4,float,*>", "NV_ELEMENT"],
+    ["glm::vec<2,*,*>", "NV_DEPENDENCY"],
+    ["glm::vec<3,*,*>", "NV_DEPENDENCY"],
+    ["glm::vec<4,*,*>", "NV_DEPENDENCY"],
+    ["glm::qua<*,*>", "NV_DEPENDENCY"],
     ["glm::tdualquat<*>", "NV_DEPENDENCY"],
   ];
   for (const [type, code] of expectations) {
@@ -21,10 +24,9 @@ function verifyGlmDiagnostics(coverage) {
     assert.ok(rule && rule.status !== "accepted" &&
       rule.diagnostics.some((diagnostic) => diagnostic.code === code && diagnostic.line > 0), expected);
   }
-  for (const dimension of [1, 2, 3, 4]) {
-    const type = `glm::vec<${dimension},bool,*>`;
+  for (const type of ["glm::vec<1,*,*>", ...[1, 2, 3, 4].map((dimension) => `glm::vec<${dimension},bool,*>`)]) {
     const rule = coverage.rules.find((entry) => entry.type === type);
-    assert.equal(rule?.status, "accepted", `${coverage.target} must retain GLM ${type} ahead of the excluded fallback`);
+    assert.equal(rule?.status, "accepted", `${coverage.target} must accept GLM ${type}`);
   }
 }
 

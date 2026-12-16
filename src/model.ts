@@ -98,7 +98,7 @@ export interface Display extends Guard { readonly parts: readonly DisplayPart[] 
 
 export type CustomStatement =
   | ({ readonly kind: "exec"; readonly slot: number; readonly value: Expression } & Guard)
-  | ({ readonly kind: "yield"; readonly name?: readonly DisplayPart[]; readonly value: Expression } & Guard)
+  | ({ readonly kind: "yield"; readonly name?: readonly DisplayPart[]; readonly value: Expression; readonly format?: Format } & Guard)
   | ({ readonly kind: "break" } & Guard)
   | ({ readonly kind: "loop"; readonly statements: readonly CustomStatement[] } & Guard)
   | { readonly kind: "branch"; readonly choices: readonly (Guard & {
@@ -116,7 +116,7 @@ export interface CustomList extends Guard {
 
 export type Expansion =
   | CustomList
-  | ({ readonly kind: "item"; readonly name: string; readonly value: Expression } & Guard)
+  | ({ readonly kind: "item"; readonly name: string; readonly value: Expression; readonly format?: Format } & Guard)
   | ({ readonly kind: "expanded"; readonly value: Expression; readonly raw: boolean; readonly view?: string } & Guard)
   | ({
       readonly kind: "array" | "index";

@@ -16,13 +16,12 @@ The initial run on GLM revision `6f14f4792a0cde5d0cf2c910506724d61cb95834` accep
 
 Partial generation now follows the same precedence as emitted formatters. An excluded rule blocks a supported rule when the excluded rule can precede it for an overlapping spelling. This check considers each `AlternativeType` spelling and overlapping views. Either rule can depend on the other when precedence is tied or changes across aliases.
 
-This restores all four Boolean vectors, for 4 of 27 accepted GLM rules in GDB and LLDB. Layout validation still runs before a supported specialization is used. A lower-priority fallback stays unavailable when its own rule was excluded. Unknown aggregate dependencies remain conservative. See the [corpus results](results.md#real-project-corpus).
+Formatted scalar `Item` values support the `d`, `e`, `f`, and `g` formats on plain integer and floating-point values while keeping the expression's scalar type. The child stores the formatted numeric value, so `,g` rounds floating-point children, and out-of-range formatted integers report an error. This restores `glm::vec<1,*,*>` alongside all four Boolean vectors, for 5 of 27 accepted GLM rules in GDB and LLDB. The generic vectors with two through four components and the generic quaternions still overlap excluded specialized rules. Layout validation runs before a supported specialization is used. A lower-priority fallback stays unavailable when its own rule was excluded. Unknown aggregate dependencies remain conservative. See the [corpus results](results.md#real-project-corpus).
 
 ### Remaining work
 
-1. Support formatted `Item` values while preserving child types. Begin with GLM's `,g` and verify numbers, rounding, and child types in both debuggers.
-2. Support `Synthetic` summaries and nested children. Check matrix row and column order and color children against the original GLM rules.
-3. Extend floating-point expression support. For GLM's length calculation, keep formatter-local storage separate from debuggee memory and define which width-preserving bit reinterpretations are supported. Test zero, nonzero, and bounded custom expansions.
-4. Improve nested dependency analysis where type or view information proves which rules are reachable. Recheck dual quaternions after quaternion rules can render and keep diagnostics when the nested target is unknown.
+1. Support `Synthetic` summaries and nested children. Check matrix row and column order and color children against the original GLM rules.
+2. Extend floating-point expression support. For GLM's length calculation, keep formatter-local storage separate from debuggee memory and define which width-preserving bit reinterpretations are supported. Test zero, nonzero, and bounded custom expansions.
+3. Improve nested dependency analysis where type or view information proves which rules are reachable. Recheck dual quaternions after quaternion rules can render and keep diagnostics when the nested target is unknown.
 
 Measure progress against the same 27 original rules. Report translation coverage separately from values verified in GDB and LLDB.

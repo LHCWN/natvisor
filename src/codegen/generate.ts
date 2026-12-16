@@ -1,4 +1,4 @@
-import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
 import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
 import { Python, literal } from "./python.js";
@@ -142,11 +142,22 @@ function requiredChecks(item: Guard, valueChecks: readonly string[]): string[] {
   return visible ? checks.map((check) => "(" + check + " if " + visible + " else None)") : checks;
 }
 
+function valueChecks(expr: Expression, format?: Format): string[] {
+  const type = typeQuery(expr);
+  return [format ? `_item_format_type(${type}, ${literal(format)})` : type];
+}
+
+function formattedExpression(expr: Expression, format?: Format): string {
+  const value = expression(expr);
+  return format ? `_format_child(value, ${value}, ${literal(format)})` : value;
+}
+
 function expansionChecks(item: Expansion): string[] {
   switch (item.kind) {
     case "custom":
       return [item.binding + "_layout(value, view)"];
     case "item":
+      return valueChecks(item.value, item.format);
     case "expanded":
       return [typeQuery(item.value)];
     case "array":
@@ -206,7 +217,7 @@ function statementChecks(statement: CustomStatement): string[] {
     case "exec":
       return ["_assignment_type(_local_layout(_locals[" + statement.slot + "]), " + typeQuery(statement.value) + ")"];
     case "yield":
-      return [typeQuery(statement.value), ...displayChecks(statement.name ?? [])];
+      return [...valueChecks(statement.value, statement.format), ...displayChecks(statement.name ?? [])];
     case "loop":
       return customChecks(statement.statements);
     case "branch":
@@ -256,7 +267,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[]): vo
       case "yield":
         guarded(out, statement, () => statementChecks(statement), () => {
           const label = statement.name ? renderParts(statement.name) : '"[" + str(emitted) + "]"';
-          out.line("yield " + label + ", " + expression(statement.value));
+          out.line("yield " + label + ", " + formattedExpression(statement.value, statement.format));
           out.line("emitted += 1");
           out.block("if emitted >= count", () => out.line("return"));
         });
@@ -305,7 +316,7 @@ function expansion(out: Python, item: Expansion, index: number): void {
         out.line("yield " + item.binding + "(value, view, depth, budget)");
         break;
       case "item":
-        out.line(`yield (1, lambda i: (${literal(item.name)}, ${expression(item.value)}), lambda i: ${literal(item.name)})`);
+        out.line(`yield (1, lambda i: (${literal(item.name)}, ${formattedExpression(item.value, item.format)}), lambda i: ${literal(item.name)})`);
         break;
       case "expanded":
         out.line(`yield from _expanded(${expression(item.value)}, depth, budget, ${item.raw ? "True" : "False"}, ${item.view ? literal(item.view) : "view"})`);

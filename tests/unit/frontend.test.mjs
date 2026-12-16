@@ -457,6 +457,33 @@ test("custom expansion emits structured flow and only local assignment", () => {
   assert.doesNotMatch(result.code, /\b(?:exec|eval|set_value|SetValueFromCString)\(/u);
 });
 
+test("formatted Item values preserve numeric expression types", () => {
+  for (const format of ["g", "d", "e", "f"]) {
+    const result = generate(type(expand(item(`value,${format}`)), "Probe", 'Optional="true"'));
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, new RegExp(`_format_child\\(value, _member\\(value, "value"\\), "${format}"\\)`));
+    assert.match(result.code, new RegExp(`_item_format_type\\(_member_type\\(_layout_type\\(value\\), "value"\\), "${format}"\\)`));
+  }
+});
+test("LLDB formatted floating-point children are built from target data", () => {
+  const result = generate(type(expand(item("value,g"))), undefined, "lldb");
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.match(result.code, /def _make_float\(/);
+  assert.doesNotMatch(result.code, /SetValueFromCString/);
+});
+test("formatted Item values reject presentation-only formats and length specifiers", () => {
+  for (const text of ["value,en", "value,s8", "value,[3]s8", "value,array"]) {
+    const result = generate(type(expand(item(text))));
+    assert.equal(result.status, "failure", text);
+    assert.ok(result.diagnostics.some(({ code }) => code === "NV_FORMAT"), text);
+  }
+});
+test("formatted CustomListItems items are emitted with preserved types", () => {
+  const result = generate(custom('<Item Name="value">field,g</Item>'));
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.match(result.code, /yield "value", _format_child\(value, _member\(value, "field"\), "g"\)/);
+});
+
 test("string view is emitted as a text projection and validated independently", () => {
   const xml = type(display("regular") + "<StringView>text,[length]s8</StringView>");
   const result = generate(xml, { stringView: true }, "lldb");

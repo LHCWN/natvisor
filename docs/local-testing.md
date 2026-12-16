@@ -65,7 +65,7 @@ npm run test:local -- --corpus=glm
 npm run test:local -- --corpus=nlohmann-json --live
 ```
 
-The GLM checks cover four Boolean vectors in the debuggers and require diagnostics with XML line numbers for unsupported GLM rules. The nlohmann/json fixture checks null, Boolean, and signed integer values at a breakpoint after the constructors run. The runtime checks compare the summaries and children in GDB and LLDB.
+The GLM checks cover formatted `,g` scalar `vec1` values and four Boolean vectors in the debuggers, and require diagnostics with XML line numbers for unsupported GLM rules. The nlohmann/json fixture checks null, Boolean, and signed integer values at a breakpoint after the constructors run. The runtime checks compare the summaries and children in GDB and LLDB.
 
 ## Find diagnostic output
 

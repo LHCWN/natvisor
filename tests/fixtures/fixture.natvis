@@ -79,6 +79,25 @@
     </Expand>
   </Type>
   <Type Name="Numeric"><DisplayString>float={real,g}, flag={flag,d}</DisplayString></Type>
+  <Type Name="FormattedItems">
+    <DisplayString>g={real,g}; {precise,g}; {integer,g}</DisplayString>
+    <Expand>
+      <Item Name="real">real,g</Item>
+      <Item Name="precise">precise,g</Item>
+      <Item Name="integer">integer,g</Item>
+      <Item Name="fixed">real,f</Item>
+      <Item Name="scientific">scientific,e</Item>
+      <Item Name="decimal">integer,d</Item>
+    </Expand>
+  </Type>
+  <Type Name="FormattedOverflow">
+    <DisplayString>formatted overflow</DisplayString>
+    <Expand><Item Name="value">value,f</Item></Expand>
+  </Type>
+  <Type Name="FormattedRejected">
+    <DisplayString>formatted rejected</DisplayString>
+    <Expand><Item Name="pointer">pointer,d</Item></Expand>
+  </Type>
   <Type Name="Empty"><DisplayString>empty expansion</DisplayString><Expand/></Type>
   <Type Name="Wrapper"><DisplayString>wrapper {item}</DisplayString><Expand><ExpandedItem>item</ExpandedItem></Expand></Type>
   <Type Name="RawWrapper"><DisplayString>raw wrapper</DisplayString><Expand><ExpandedItem>item,nd</ExpandedItem></Expand></Type>
@@ -181,6 +200,16 @@
       <Loop Condition="p != nullptr">
         <Item>p-&gt;value</Item>
         <Exec>p = p-&gt;next</Exec>
+      </Loop>
+    </CustomListItems></Expand>
+  </Type>
+  <Type Name="FormattedCustom">
+    <DisplayString>formatted custom</DisplayString>
+    <Expand><CustomListItems>
+      <Variable Name="i" InitialValue="0"/>
+      <Loop Condition="i &lt; count">
+        <Item Name="item-{i}">data[i],g</Item>
+        <Exec>++i</Exec>
       </Loop>
     </CustomListItems></Expand>
   </Type>

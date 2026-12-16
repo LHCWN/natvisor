@@ -7,7 +7,7 @@
       "revision": "6f14f4792a0cde5d0cf2c910506724d61cb95834",
       "license": "MIT OR Happy Bunny License",
       "natvis": "util/glm.natvis",
-      "scenarios": ["bool vec1", "bool vec2", "bool vec3", "bool vec4", "unsupported upstream rules"],
+      "scenarios": ["formatted float vec1", "formatted double vec1", "formatted int vec1", "bool vec1", "bool vec2", "bool vec3", "bool vec4", "unsupported upstream rules"],
       "profile": "GCC/Clang DWARF"
     },
     {

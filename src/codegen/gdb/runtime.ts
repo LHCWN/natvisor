@@ -191,6 +191,31 @@ def _make(context, tp, number):
     return gdb.Value(number).cast(tp)
 
 
+def _item_format_type(tp, specification):
+    if specification not in ("d", "g", "e", "f"):
+        raise _RenderError("unsupported Item format")
+    kind = _type_kind(tp)
+    if kind == "float":
+        if specification == "d":
+            raise _RenderError("Item format d requires an integer type")
+        return "float"
+    if kind != "int" or tp.code in (gdb.TYPE_CODE_BOOL, gdb.TYPE_CODE_ENUM, gdb.TYPE_CODE_CHAR):
+        raise _RenderError("Item format requires a plain integer or floating-point type")
+    _int_type(tp)
+    return "int"
+
+
+def _format_child(context, value, specification):
+    tp = _type(value)
+    kind = _item_format_type(tp, specification)
+    if specification == "d":
+        return value
+    text = _format(context, value, specification)
+    if kind == "float":
+        return _make(context, tp, _parse_formatted(text, False, False))
+    return _make_int(context, _formatted_integer(text, specification == "g", tp), tp)
+
+
 def _member(value, name):
     if _kind(value) == "pointer":
         raise _RenderError("member access on a pointer requires ->")

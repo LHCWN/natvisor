@@ -1,4 +1,4 @@
-import type { CustomList, CustomStatement, DisplayPart, Expression, Guard } from "../model.js";
+import type { CustomList, CustomStatement, DisplayPart, Expression, FormattedExpression, Guard } from "../model.js";
 import type { Element } from "./xml.js";
 
 type Locals = ReadonlyMap<string, number>;
@@ -8,6 +8,7 @@ interface Frontend {
   issue(at: Element, code: string, message: string, feature?: string): void;
   attempt<T>(at: Element, parse: () => T): T | undefined;
   expression(text: string, locals: Locals): Expression;
+  item(text: string, locals: Locals): FormattedExpression;
   display(text: string, locals: Locals): DisplayPart[];
   guard(at: Element, locals: Locals): Guard;
 }
@@ -73,11 +74,15 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
         if (parsed) result.push(parsed);
       } else if (node.tag === "Item") {
         frontend.check(node, [...attributes, "Name"], true);
-        const value = parse(node);
+        const parsed = frontend.attempt(node, () => frontend.item(node.text, locals));
         const label = node.attributes.get("Name");
         if (label !== undefined && !label.trim()) invalid(node, "CustomListItems Item Name may not be empty");
         const name = label === undefined ? undefined : frontend.attempt(node, () => frontend.display(label, locals));
-        if (value) result.push({ kind: "yield", value, ...(name ? { name } : {}), ...frontend.guard(node, locals) });
+        if (parsed) result.push({
+          kind: "yield", value: parsed.expression,
+          ...(parsed.format ? { format: parsed.format } : {}),
+          ...(name ? { name } : {}), ...frontend.guard(node, locals),
+        });
       } else if (node.tag === "Loop") {
         frontend.check(node, attributes, false);
         // CPython allows at most 20 statically nested loops in a function.

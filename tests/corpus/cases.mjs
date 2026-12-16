@@ -1,5 +1,8 @@
 export function corpusCases(project, stringView) {
   if (project === "glm") return [
+    { variable: "float_vector1", summary: "[0.123457]", children: [["x", "float", "0.123457"]] },
+    { variable: "double_vector1", summary: "[0.123457]", children: [["x", "double", "0.123457"]] },
+    { variable: "int_vector1", summary: "[42]", children: [["x", "int", "42"]] },
     { variable: "bool_vector1", summary: "[1]", children: [["x", "bool", "true"]] },
     { variable: "bool_vector2", summary: "[0 1]", children: [["x", "bool", "false"], ["y", "bool", "true"]] },
     { variable: "bool_vector3", summary: "[1 0 1]", children: [

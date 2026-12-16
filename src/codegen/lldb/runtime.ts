@@ -2,6 +2,7 @@ export const lldbImports = String.raw`
 import lldb
 import json
 import re
+import struct
 import sys
 import types
 
@@ -244,6 +245,58 @@ def _make(context, tp, number, name="value"):
     if error.Fail():
         raise _RenderError(error.GetCString() or "cannot create scalar data")
     return _checked(target.CreateValueFromData(name, data, tp))
+
+
+def _make_float(context, tp, number, name="value"):
+    size = _type_size(tp)
+    if size == 4:
+        code = "f"
+    elif size == 8:
+        code = "d"
+    else:
+        raise _RenderError("unsupported floating-point width")
+    target = context.GetTarget()
+    order = _byteorder(context)
+    try:
+        payload = struct.pack(("<" if order == "little" else ">") + code, number)
+    except (OverflowError, struct.error):
+        raise _RenderError("formatted value does not fit target type")
+    data, error = lldb.SBData(), lldb.SBError()
+    data.SetDataWithOwnership(error, payload, target.GetByteOrder(), target.GetAddressByteSize())
+    if error.Fail():
+        raise _RenderError(error.GetCString() or "cannot create floating-point data")
+    return _checked(target.CreateValueFromData(name, data, tp))
+
+
+def _item_format_type(tp, specification):
+    if specification not in ("d", "g", "e", "f"):
+        raise _RenderError("unsupported Item format")
+    kind = _type_kind(tp)
+    if kind == "float":
+        if specification == "d":
+            raise _RenderError("Item format d requires an integer type")
+        return "float"
+    basic = tp.GetBasicType()
+    char_types = (
+        lldb.eBasicTypeChar, lldb.eBasicTypeSignedChar, lldb.eBasicTypeUnsignedChar,
+        lldb.eBasicTypeWChar, lldb.eBasicTypeSignedWChar, lldb.eBasicTypeUnsignedWChar,
+        lldb.eBasicTypeChar16, lldb.eBasicTypeChar32, getattr(lldb, "eBasicTypeChar8", -1),
+    )
+    if kind != "int" or _is_enum(tp) or basic == lldb.eBasicTypeBool or basic in char_types:
+        raise _RenderError("Item format requires a plain integer or floating-point type")
+    _int_type(tp)
+    return "int"
+
+
+def _format_child(context, value, specification):
+    tp = _type(value)
+    kind = _item_format_type(tp, specification)
+    if specification == "d":
+        return value
+    text = _format(context, value, specification)
+    if kind == "float":
+        return _make_float(context, tp, _parse_formatted(text, False, False))
+    return _make(context, tp, _formatted_integer(text, specification == "g", tp), "value")
 
 
 def _member(value, name):

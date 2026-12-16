@@ -205,6 +205,23 @@ def _converted(number, tp):
     return number if signed else number % (1 << bits)
 
 
+def _parse_formatted(text, integer, decimal):
+    try:
+        if integer:
+            return int(text) if decimal else int(float(text))
+        return float(text)
+    except (ValueError, OverflowError):
+        raise _RenderError("invalid formatted number")
+
+
+def _formatted_integer(text, decimal, tp):
+    number = _parse_formatted(text, True, decimal)
+    bits, signed, _ = _int_type(tp)
+    if not _fits(number, bits, signed):
+        raise _RenderError("formatted value does not fit target type")
+    return number
+
+
 def _cast(context, name, value):
     tp = _named_type(context, name)
     if name == "bool":

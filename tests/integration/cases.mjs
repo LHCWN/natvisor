@@ -57,6 +57,14 @@ export function expectations(windows, view = "", stringView = false) {
         child("shift", "2147483648", "unsigned int")]),
     scenario("numeric", "float=1.5, flag=1", [child("real", 1.5, "float"), child("flag", 1)]),
     scenario("minus_float", "float=-0.25, flag=-1", [child("real", -0.25, "float"), child("flag", -1)]),
+    scenario("formatted_items", "g=0.123457; 0.123457; 42", [
+      child("real", "0.123457", "float"), child("precise", "0.123457", "double"), child("integer", "42"),
+      child("fixed", "0.123457", "float"), child("scientific", 1.5, "double"), child("decimal", 42),
+    ]),
+    scenario("formatted_overflow", "formatted overflow", [], { error: "formatted value does not fit target type" }),
+    scenario("formatted_rejected", "formatted rejected", [], {
+      error: "Item format requires a plain integer or floating-point type",
+    }),
     scenario("empty_expansion", "empty expansion"),
     scenario("expanded", "wrapper {number=21, n<40}", [child("number", 21), child("literal", 42)]),
     scenario("raw_expanded", "raw wrapper", [child("secret", 12)]),
@@ -90,6 +98,9 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("custom_pointer", "chain", indexed([10, 20, 30])),
     scenario("custom_null", "chain"),
     scenario("custom_cycle", "chain", indexed([4, 4, 4])),
+    scenario("formatted_custom", "formatted custom", [
+      child("item-0", 1), child("item-1", 2), child("item-2", 3),
+    ]),
     scenario("stuck", "bounded", [], { error: "CustomListItems traversal budget exhausted" }),
     scenario("limited", "partial list", [child("initial", 11)], { error: "CustomListItems traversal budget exhausted" }),
   ];
