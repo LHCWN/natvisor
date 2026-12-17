@@ -11,6 +11,31 @@ export function corpusCases(project, stringView) {
     { variable: "bool_vector4", summary: "[0 1 0 1]", children: [
       ["x", "bool", "false"], ["y", "bool", "true"], ["z", "bool", "false"], ["w", "bool", "true"],
     ] },
+    { variable: "float_vector2", summary: "[3 4]", children: [
+      ["[len]", "float", "5"], ["x", "float", "3"], ["y", "float", "4"],
+    ] },
+    { variable: "float_vector2_zero", summary: "[0 0]", children: [
+      ["[len]", "float", "0"], ["x", "float", "0"], ["y", "float", "0"],
+    ] },
+    { variable: "float_vector3", summary: "[1 0.5 0.25]", children: [
+      ["[len]", "float", "1.14564"],
+      ["[rgba]", "synthetic", "\n          \n          #FF7F3FFF\n        "],
+      ["x", "float", "1"], ["y", "float", "0.5"], ["z", "float", "0.25"],
+    ] },
+    { variable: "double_vector2", summary: "[3 4]", children: [
+      ["[len]", "double", "5"], ["x", "double", "3"], ["y", "double", "4"],
+    ] },
+    { variable: "float_quaternion", summary: "1 + 2i + 3j + 4k", children: [
+      ["[len]", "float", "5.47723"], ["x", "float", "2"], ["y", "float", "3"], ["z", "float", "4"], ["w", "float", "1"],
+    ] },
+    { variable: "float_matrix", summary: "[[1 3] [2 4]]", children: [
+      ["row 1", "synthetic", "[1 2]"],
+      ["row 2", "synthetic", "[3 4]"],
+      ["columns", "synthetic", null, [
+        ["col 1", "aggregate", "[1 3]"],
+        ["col 2", "aggregate", "[2 4]"],
+      ]],
+    ] },
   ];
   if (project === "nlohmann-json") return [
     { variable: "json_null", summary: "null", children: [] },

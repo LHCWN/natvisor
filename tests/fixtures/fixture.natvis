@@ -213,6 +213,56 @@
       </Loop>
     </CustomListItems></Expand>
   </Type>
+  <Type Name="SyntheticItems">
+    <DisplayString>synthetic {a}+{b}</DisplayString>
+    <Expand>
+      <Synthetic Name="[color]">
+        <DisplayString Condition="a == 3">hex={((a &lt;&lt; 8) | b),Xb}</DisplayString>
+        <DisplayString>other</DisplayString>
+      </Synthetic>
+      <Synthetic Name="row 1">
+        <DisplayString>[{values[0]} {values[1]}]</DisplayString>
+      </Synthetic>
+      <Synthetic Name="row 2" Condition="b &gt; 0">
+        <DisplayString>[{values[2]} {values[3]}]</DisplayString>
+      </Synthetic>
+      <Synthetic Name="hidden" Condition="b &lt; 0">
+        <DisplayString>hidden</DisplayString>
+      </Synthetic>
+      <Synthetic Name="columns">
+        <Expand>
+          <Item Name="col 1">values[0]</Item>
+          <Item Name="col 2">values[2]</Item>
+          <Synthetic Name="inner">
+            <DisplayString>sum={a + b}</DisplayString>
+          </Synthetic>
+        </Expand>
+      </Synthetic>
+    </Expand>
+  </Type>
+  <Type Name="FloatMath">
+    <DisplayString>{value * 2.0f + 0.5f,g}; {precise / 2,g}; {value == 0 ? 0.0f : value,g}</DisplayString>
+    <Expand><CustomListItems>
+      <Variable Name="k" InitialValue="value * 2.0f"/>
+      <Variable Name="n" InitialValue="k / 2"/>
+      <Variable Name="fbits" InitialValue="*(unsigned int *)&amp;k"/>
+      <Variable Name="one" InitialValue="0x3f800000"/>
+      <Variable Name="reinterpreted" InitialValue="*(float *)&amp;one"/>
+      <Variable Name="d" InitialValue="precise * 2"/>
+      <Variable Name="double_bits" InitialValue="*(long long *)&amp;d"/>
+      <Variable Name="from_double_bits" InitialValue="*(double *)&amp;double_bits"/>
+      <Item Name="k">k,g</Item>
+      <Item Name="n">n,g</Item>
+      <Item Name="fbits">fbits</Item>
+      <Item Name="reinterpreted">reinterpreted</Item>
+      <Item Name="double bits">double_bits</Item>
+      <Item Name="from double bits">from_double_bits,g</Item>
+      <Item Name="cast">unsigned((value &lt; 0 ? 0 : value) * 255.5f)</Item>
+      <Item Name="mixed">value + 1e300,g</Item>
+      <Item Name="equal">16777216.0f == 16777217</Item>
+      <Item Name="overflow">3e38f + 3e38f,g</Item>
+    </CustomListItems></Expand>
+  </Type>
   <Type Name="StuckLoop">
     <DisplayString>bounded</DisplayString>
     <Expand><CustomListItems>

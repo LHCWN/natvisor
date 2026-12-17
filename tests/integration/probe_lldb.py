@@ -7,8 +7,21 @@ import sys
 _previous = {}
 
 
-def describe(child):
+def describe(child, depth=0):
+    raw = child.GetNonSyntheticValue()
+    if raw.IsSyntheticChildrenGenerated():
+        summary = child.GetSummary() or None
+        children = []
+        if depth < 4:
+            count = min(child.GetNumChildren(), 256)
+            for index in range(count):
+                nested = child.GetChildAtIndex(index)
+                if nested.IsValid():
+                    children.append(describe(nested, depth + 1))
+        return [child.GetName(), "synthetic", summary] + ([children] if children else [])
     tp = child.GetType().GetCanonicalType().GetUnqualifiedType()
+    if depth > 0 and tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion | lldb.eTypeClassArray):
+        return [child.GetName(), "aggregate", child.GetSummary() or None]
     name = re.sub(r"\s+>", ">", tp.GetName())
     scalar_type = tp.GetEnumerationIntegerType() if tp.GetTypeClass() == lldb.eTypeClassEnumeration else tp
     flags = scalar_type.GetTypeFlags()
@@ -22,6 +35,8 @@ def describe(child):
             text = "true" if number else "false"
         else:
             text = str(number)
+    elif flags & lldb.eTypeIsFloat:
+        text = format(float(child.GetValue()), "g")
     else:
         text = child.GetValue()
     return [child.GetName(), name, text]

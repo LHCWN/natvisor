@@ -66,6 +66,7 @@ export type Expression =
   | { readonly kind: "identifier"; readonly name: string }
   | { readonly kind: "enumerator"; readonly scope: string; readonly name: string }
   | { readonly kind: "integer"; readonly text: string }
+  | { readonly kind: "float"; readonly text: string }
   | { readonly kind: "bool"; readonly value: boolean }
   | { readonly kind: "member"; readonly object: Expression; readonly name: string; readonly indirect: boolean }
   | { readonly kind: "index"; readonly object: Expression; readonly index: Expression }
@@ -114,8 +115,16 @@ export interface CustomList extends Guard {
   readonly statements: readonly CustomStatement[];
 }
 
+export interface Synthetic extends Guard {
+  readonly kind: "synthetic";
+  readonly name: string;
+  readonly displays: readonly Display[];
+  readonly expansion?: readonly Expansion[];
+}
+
 export type Expansion =
   | CustomList
+  | Synthetic
   | ({ readonly kind: "item"; readonly name: string; readonly value: Expression; readonly format?: Format } & Guard)
   | ({ readonly kind: "expanded"; readonly value: Expression; readonly raw: boolean; readonly view?: string } & Guard)
   | ({

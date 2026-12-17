@@ -1,7 +1,38 @@
 import type { DisplayPart, Expression, Format, FormattedExpression } from "../model.js";
 import { InputError } from "./types.js";
 
-const tokens = /\s*(0[xX][0-9a-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|\d+[uUlL]*|\$[A-Za-z_]\w*|[A-Za-z_]\w*|->|::|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[()[\].,+*/%<>!~&|^?:-])/uy;
+const tokens = /\s*(0[xX][0-9a-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?|\d+[eE][+-]?\d+[fFlL]?|\d+[uUlL]*|\$[A-Za-z_]\w*|[A-Za-z_]\w*|->|::|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[()[\].,+*/%<>!~&|^?:-])/uy;
+const floatLiteral = /^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)([fFlL]?)$/u;
+const functionCastTypes: Readonly<Record<string, string>> = {
+  bool: "bool", char: "char", signed: "int", unsigned: "unsigned int", short: "short", int: "int",
+  long: "long", float: "float", double: "double", wchar_t: "wchar_t", char16_t: "char16_t",
+  char32_t: "char32_t", size_t: "size_t", ptrdiff_t: "ptrdiff_t",
+};
+const reinterpretScalarTypes = /^(?:char|signed char|unsigned char|short(?: int)?|unsigned short(?: int)?|int|signed(?: int)?|unsigned(?: int)?|long(?: int)?|unsigned long(?: int)?|long long(?: int)?|unsigned long long(?: int)?|float|double|wchar_t|char16_t|char32_t|size_t|ptrdiff_t|\$T[1-9]\d{0,2})$/u;
+const builtinScalarTypes = new Set([
+  "bool", "char", "signed char", "unsigned char", "short", "short int", "unsigned short",
+  "unsigned short int", "int", "signed", "signed int", "unsigned", "unsigned int",
+  "long", "long int", "unsigned long", "unsigned long int", "long long", "long long int",
+  "unsigned long long", "unsigned long long int", "float", "double", "wchar_t",
+  "char16_t", "char32_t", "size_t", "ptrdiff_t",
+]);
+
+export function localReinterpretation(expr: Expression): { slot: number; type: string } | undefined {
+  if (expr.kind !== "unary" || expr.operator !== "*") return undefined;
+  const cast = expr.object;
+  if (cast.kind !== "cast" || cast.type.split("*").length !== 2) return undefined;
+  const type = cast.type.slice(0, -1).trim();
+  if (!reinterpretScalarTypes.test(type)) return undefined;
+  const address = cast.object;
+  if (address.kind !== "unary" || address.operator !== "&" || address.object.kind !== "local") return undefined;
+  return { slot: address.object.slot, type };
+}
+
+export function pointerToBuiltinScalar(type: string): boolean {
+  const parts = type.split("*");
+  if (parts.length !== 2) return false;
+  return builtinScalarTypes.has(parts[0]?.trim() ?? "");
+}
 const precedence = [
   ["||"], ["&&"], ["|"], ["^"], ["&"], ["==", "!="], ["<", "<=", ">", ">="],
   ["<<", ">>"], ["+", "-"], ["*", "/", "%"],
@@ -67,23 +98,23 @@ export function parseExpression(
     }
     if (["!", "~", "-", "+", "*", "&"].includes(token)) {
       const object = prefix();
-      if (token === "&" && object.kind === "local") {
-        throw new InputError("NV_LOCAL_ADDRESS", "A visualizer variable has no address in the debuggee");
-      }
       return { kind: "unary", operator: token, object };
     }
     let expression: Expression;
     if (token === "(") {
       const cast = readType(cursor);
       if (cast) {
-        if (cast.type === "float" || cast.type === "double") {
-          throw new InputError("NV_CAST", "Floating-point conversions are unsupported");
-        }
         cursor = cast.end + 1;
         return { kind: "cast", type: cast.type, object: prefix() };
       }
       expression = parse(0);
       expect(")");
+    } else if (floatLiteral.test(token)) {
+      const suffix = floatLiteral.exec(token)?.[1] ?? "";
+      if (suffix === "l" || suffix === "L") {
+        throw new InputError("NV_EXPRESSION", "Long double literals are unsupported");
+      }
+      expression = { kind: "float", text: token };
     } else if (/^\d/u.test(token)) {
       if (!/^(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]*|[1-9]\d*)(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?$/u.test(token)) {
         return fail("Invalid integer literal");
@@ -91,6 +122,12 @@ export function parseExpression(
       expression = { kind: "integer", text: token };
     } else if (token === "true" || token === "false") {
       expression = { kind: "bool", value: token === "true" };
+    } else if (Object.hasOwn(functionCastTypes, token) && peek() === "(") {
+      const type = functionCastTypes[token] ?? "";
+      cursor++;
+      const object = parse(0);
+      expect(")");
+      expression = { kind: "cast", type, object };
     } else if (/^[A-Za-z_]\w*$/u.test(token) || (token === "$i" && allowIndex) || token === "::") {
       const qualified = token === "::";
       const name = qualified ? stream[cursor++] : token;

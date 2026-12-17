@@ -9,7 +9,7 @@ npm ci
 npm run test:local
 ```
 
-The shell wrapper selects both debuggers. It checks summaries and children against identical expected data in GDB and LLDB. The default profile reads initialized globals directly from the ELF fixture. It also verifies reload, LLDB providers from same-named files in different directories, child lookup, and bounded traversal. On x86 Linux, the C compiler and linker also build a freestanding i386 ELF to check GDB type matching in C and the types of `sizeof` and pointer subtraction in both debuggers. This fixture uses no 32-bit system libraries.
+The shell wrapper selects both debuggers. It checks summaries and children against identical expected data in GDB and LLDB. The default profile reads initialized globals directly from the ELF fixture. It also verifies Synthetic summaries and nested children, floating-point arithmetic and local bit reinterpretation, reload, LLDB providers from same-named files in different directories, child lookup, and bounded traversal. On x86 Linux, the C compiler and linker also build a freestanding i386 ELF to check GDB type matching in C and the types of `sizeof` and pointer subtraction in both debuggers. This fixture uses no 32-bit system libraries.
 
 Select a debugger executable with `NATVISOR_GDB` or `NATVISOR_LLDB`. Override the compiler, CMake, and the Python syntax checker with `NATVISOR_CXX`, `NATVISOR_CMAKE`, and `NATVISOR_PYTHON`.
 
@@ -65,7 +65,7 @@ npm run test:local -- --corpus=glm
 npm run test:local -- --corpus=nlohmann-json --live
 ```
 
-The GLM checks cover formatted `,g` scalar `vec1` values and four Boolean vectors in the debuggers, and require diagnostics with XML line numbers for unsupported GLM rules. The nlohmann/json fixture checks null, Boolean, and signed integer values at a breakpoint after the constructors run. The runtime checks compare the summaries and children in GDB and LLDB.
+The GLM checks cover formatted scalar and Boolean vectors, zero and nonzero float `vec2` length expansions, the float `vec3` color `Synthetic` child, double `vec2` length, `glm::quat`, and matrix row and column order in the debuggers. The corpus translation check requires all 27 original GLM rules accepted per backend. The nlohmann/json fixture checks null, Boolean, and signed integer values at a breakpoint after the constructors run. The runtime checks compare the summaries and children in GDB and LLDB.
 
 ## Find diagnostic output
 

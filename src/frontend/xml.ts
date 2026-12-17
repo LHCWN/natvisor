@@ -2,7 +2,7 @@ import { SaxesParser } from "saxes";
 import type {
   Candidate, Diagnostic, Display, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, NatvisSource, Rule, ViewFilter,
 } from "../model.js";
-import { parseDisplay, parseExpression, viewName, type ResolveIntrinsic } from "./expressions.js";
+import { localReinterpretation, parseDisplay, parseExpression, viewName, type ResolveIntrinsic } from "./expressions.js";
 import { parseCustomList } from "./custom-list.js";
 import { InputError, parseTypePattern } from "./types.js";
 
@@ -76,6 +76,39 @@ const viewAttributes = ["IncludeView", "ExcludeView"];
 const priorities = ["Low", "MediumLow", "Medium", "MediumHigh", "High"];
 const itemFormats: ReadonlySet<Format> = new Set(["d", "g", "e", "f"]);
 
+function validateLocalAddresses(expr: Expression): void {
+  if (localReinterpretation(expr)) return;
+  switch (expr.kind) {
+    case "unary":
+      if (expr.operator === "&" && expr.object.kind === "local") {
+        throw new InputError("NV_LOCAL_ADDRESS", "A visualizer variable has no address in the debuggee");
+      }
+      validateLocalAddresses(expr.object);
+      break;
+    case "member":
+      validateLocalAddresses(expr.object);
+      break;
+    case "index":
+      validateLocalAddresses(expr.object);
+      validateLocalAddresses(expr.index);
+      break;
+    case "binary":
+      validateLocalAddresses(expr.left);
+      validateLocalAddresses(expr.right);
+      break;
+    case "conditional":
+      validateLocalAddresses(expr.condition);
+      validateLocalAddresses(expr.yes);
+      validateLocalAddresses(expr.no);
+      break;
+    case "cast":
+      validateLocalAddresses(expr.object);
+      break;
+    default:
+      break;
+  }
+}
+
 function parseRule(source: string, sourceIndex: number, id: string, node: Element): Rule {
   const diagnostics: Diagnostic[] = [];
   const constructs = new Set<string>();
@@ -124,6 +157,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     const result = parseExpression(text, allowIndex, resolver ?? undefined, locals);
     if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
     if (result.format) throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported in this expression`);
+    validateLocalAddresses(result.expression);
     return result.expression;
   }
   function itemExpression(text: string, locals?: ReadonlyMap<string, number>): FormattedExpression {
@@ -133,6 +167,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     if (result.format && !itemFormats.has(result.format)) {
       throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported for Item values`);
     }
+    validateLocalAddresses(result.expression);
     return result;
   }
   function boolean(at: Element, name: string): boolean {
@@ -183,8 +218,46 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     }
     return result;
   }
+  function displaysOf(nodes: readonly Element[]): Display[] {
+    const result: Display[] = [];
+    for (const display of nodes) {
+      if (display.tag !== "DisplayString") continue;
+      check(display, ["Condition", "Optional", ...viewAttributes], true);
+      const parsed = attempt(display, () => parseDisplay(display.text, resolveIntrinsic));
+      if (parsed) result.push({ parts: parsed, ...guard(display) });
+    }
+    return result;
+  }
   let customOrdinal = 0;
+  function expandChildren(expand: Element): Expansion[] {
+    check(expand, ["HideRawView"], false);
+    boolean(expand, "HideRawView");
+    const result: Expansion[] = [];
+    for (const child of children(expand, [
+      "Item", "ExpandedItem", "ArrayItems", "IndexListItems", "LinkedListItems", "TreeItems", "CustomListItems", "Synthetic",
+    ])) {
+      const parsed = expansion(child);
+      if (parsed) result.push(parsed);
+    }
+    return result;
+  }
   function expansion(at: Element): Expansion | undefined {
+    if (at.tag === "Synthetic") {
+      check(at, ["Name", "Condition", "Optional", ...viewAttributes], false);
+      const name = at.attributes.get("Name");
+      if (!name?.trim() || name.includes("{") || name.includes("}")) {
+        issue(at, "NV_ITEM_NAME", "Synthetic requires a non-empty static Name");
+      }
+      const condition = guard(at);
+      const nodes = children(at, ["DisplayString", "Expand"]);
+      const displays = displaysOf(nodes);
+      const nested = one(at, nodes, "Expand", false);
+      const nestedExpansion = nested ? expandChildren(nested) : undefined;
+      return name?.trim() ? {
+        kind: "synthetic", name, displays,
+        ...(nestedExpansion ? { expansion: nestedExpansion } : {}), ...condition,
+      } : undefined;
+    }
     if (at.tag === "Item") {
       check(at, ["Name", "Condition", "Optional", ...viewAttributes], true);
       const name = at.attributes.get("Name");
@@ -215,7 +288,11 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
         check, children, issue, attempt,
         expression: (text, locals) => expression(text, false, resolveIntrinsic, locals),
         item: (text, locals) => itemExpression(text, locals),
-        display: (text, locals) => parseDisplay(text, resolveIntrinsic, locals),
+        display: (text, locals) => {
+          const parts = parseDisplay(text, resolveIntrinsic, locals);
+          for (const part of parts) if (typeof part !== "string") validateLocalAddresses(part.expression);
+          return parts;
+        },
         guard: (element, locals) => {
           const raw = element.attributes.get("Condition");
           const parsed = raw === undefined ? undefined : attempt(element, () => expression(raw, false, resolveIntrinsic, locals));
@@ -350,12 +427,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     return attempt(element, () => parseTypePattern(element.attributes.get("Name") ?? "")) ?? null;
   });
   const intrinsics = parseIntrinsics(elements.filter((element) => element.tag === "Intrinsic"));
-  const displays: Display[] = [];
-  for (const display of elements.filter((child) => child.tag === "DisplayString")) {
-    check(display, ["Condition", "Optional", ...viewAttributes], true);
-    const parsed = attempt(display, () => parseDisplay(display.text, resolveIntrinsic));
-    if (parsed) displays.push({ parts: parsed, ...guard(display) });
-  }
+  const displays = displaysOf(elements);
   const stringViews: Display[] = [];
   const stringFormats: ReadonlyMap<Format, Format> = new Map([
     ["array", "s8b"], ["s", "sb"], ["sb", "sb"], ["s8", "s8b"], ["s8b", "s8b"],
@@ -372,15 +444,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     if (parsed) stringViews.push({ parts: [parsed], ...guard(view) });
   }
   const expand = one(node, elements, "Expand", false);
-  const expansions: Expansion[] = [];
-  if (expand) {
-    check(expand, ["HideRawView"], false);
-    boolean(expand, "HideRawView");
-    for (const child of children(expand, ["Item", "ExpandedItem", "ArrayItems", "IndexListItems", "LinkedListItems", "TreeItems", "CustomListItems"])) {
-      const parsed = expansion(child);
-      if (parsed) expansions.push(parsed);
-    }
-  }
+  const expansions: Expansion[] = expand ? expandChildren(expand) : [];
   if (displays.length === 0 && !stringViews.length && !expand && diagnostics.length === 0) {
     issue(node, "NV_STRUCTURE", "Type requires DisplayString, StringView, or Expand");
   }

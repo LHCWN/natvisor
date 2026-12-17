@@ -1,5 +1,6 @@
+import { localReinterpretation, pointerToBuiltinScalar } from "./frontend/expressions.js";
 import { exact, overlaps, patternSpecificity, subset } from "./frontend/types.js";
-import type { Diagnostic, Display, Expression, Guard, Rule, Target, TypePattern, ViewFilter } from "./model.js";
+import type { Diagnostic, Display, DisplayPart, Expansion, Expression, Guard, Rule, Target, TypePattern, ViewFilter } from "./model.js";
 
 export function patterns(rule: Rule): TypePattern[] {
   return [rule.pattern, ...rule.alternatives].filter((pattern) => pattern !== null);
@@ -27,6 +28,7 @@ export function reachableDisplays(displays: readonly Display[]): readonly Displa
 function isScalar(expr: Expression): boolean {
   switch (expr.kind) {
     case "integer":
+    case "float":
     case "bool":
     case "enumerator":
     case "sizeof":
@@ -36,6 +38,10 @@ function isScalar(expr: Expression): boolean {
       // The supported cast operations can only produce scalar values.
       return true;
     case "unary":
+      if (localReinterpretation(expr)) return true;
+      if (expr.operator === "*" && expr.object.kind === "cast" && expr.object.type.split("*").length === 2) {
+        return pointerToBuiltinScalar(expr.object.type);
+      }
       return expr.operator !== "*";
     case "conditional":
       return isScalar(expr.yes) && isScalar(expr.no);
@@ -59,19 +65,81 @@ function conditionRequiresScalar(condition: Expression, expr: Expression): boole
   return condition.operator === "||" ? same(condition.left) : same(condition.left) || same(condition.right);
 }
 
-function mayUseNestedSummary(display: Display): boolean {
-  return display.parts.some((part) => typeof part !== "string" && (
+function partMayUseNestedSummary(display: Display, part: DisplayPart): boolean {
+  return typeof part !== "string" && (
     part.view !== undefined || part.format === "na" ||
     (!part.format && !isScalar(part.expression) &&
-      (!display.condition || !conditionRequiresScalar(display.condition, part.expression)))));
+      (!display.condition || !conditionRequiresScalar(display.condition, part.expression))));
+}
+
+function finiteViews(filter: ViewFilter): readonly string[] | undefined {
+  if (!filter.includeViews) return undefined;
+  return filter.includeViews.filter((view) => !filter.excludeViews?.includes(view));
+}
+
+function visibleInView(filter: ViewFilter, view: string): boolean {
+  return (!filter.includeViews || filter.includeViews.includes(view)) && !filter.excludeViews?.includes(view);
+}
+
+function intersectFilters(a: ViewFilter, b: ViewFilter): ViewFilter {
+  const includeViews = (a.includeViews ?? b.includeViews)?.filter((view) => visibleInView(a, view) && visibleInView(b, view));
+  if (includeViews) {
+    return includeViews.length ? { includeViews } : { includeViews: [] };
+  }
+  const excludeViews = [...new Set([...(a.excludeViews ?? []), ...(b.excludeViews ?? [])])];
+  return excludeViews.length ? { excludeViews } : {};
+}
+
+function hasAnyView(filter: ViewFilter): boolean {
+  const finite = finiteViews(filter);
+  return !finite || finite.length > 0;
 }
 
 function intersectViews(a: ViewFilter, b: ViewFilter): boolean {
-  const finite = a.includeViews ?? b.includeViews;
-  if (!finite) return true;
-  return finite.some((view) =>
-    (!a.includeViews || a.includeViews.includes(view)) && (!b.includeViews || b.includeViews.includes(view)) &&
-    !a.excludeViews?.includes(view) && !b.excludeViews?.includes(view));
+  const aFinite = finiteViews(a);
+  const bFinite = finiteViews(b);
+  if (aFinite) return aFinite.some((view) => visibleInView(b, view));
+  if (bFinite) return bFinite.some((view) => visibleInView(a, view));
+  return true;
+}
+
+function nestedCanReachExcluded(scope: ViewFilter, explicitView: string | undefined, excluded: readonly Rule[]): boolean {
+  if (!hasAnyView(scope)) return false;
+  if (explicitView !== undefined) return excluded.some((rule) => visibleInView(rule, explicitView));
+  return excluded.some((rule) => intersectViews(scope, rule));
+}
+
+function displayDependsOnExcluded(display: Display, owner: ViewFilter, excluded: readonly Rule[]): boolean {
+  const scope = intersectFilters(owner, display);
+  return display.parts.some((part) =>
+    typeof part !== "string" && partMayUseNestedSummary(display, part) &&
+    nestedCanReachExcluded(scope, part.view, excluded));
+}
+
+function expansionDependsOnExcluded(
+  items: readonly Expansion[] | undefined, owner: ViewFilter, excluded: readonly Rule[],
+): "DisplayString" | "ExpandedItem" | undefined {
+  for (const item of items ?? []) {
+    if (item.kind === "expanded" && !item.raw) {
+      if (nestedCanReachExcluded(intersectFilters(owner, item), item.view, excluded)) return "ExpandedItem";
+    } else if (item.kind === "synthetic") {
+      const scope = intersectFilters(owner, item);
+      if (!hasAnyView(scope)) continue;
+      for (const display of reachableDisplays(item.displays)) {
+        if (displayDependsOnExcluded(display, scope, excluded)) return "DisplayString";
+      }
+      const nested = expansionDependsOnExcluded(item.expansion, scope, excluded);
+      if (nested) return nested;
+    }
+  }
+  return undefined;
+}
+
+function nestedDependency(rule: Rule, excluded: readonly Rule[]): "DisplayString" | "ExpandedItem" | undefined {
+  for (const display of reachableDisplays(rule.displays)) {
+    if (displayDependsOnExcluded(display, rule, excluded)) return "DisplayString";
+  }
+  return expansionDependsOnExcluded(rule.expansion, rule, excluded);
 }
 
 export function analyzeSelection(
@@ -130,21 +198,27 @@ export function analyzeSelection(
   const excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
   if (excluded.length) {
     // The target type of a nested visualization may only be known at runtime.
-    for (const rule of rules) {
-      const nested = rule.expansion?.some((item) => item.kind === "expanded" && !item.raw);
-      const display = reachableDisplays(rule.displays).some(mayUseNestedSummary);
-      if (!unsupported.get(rule.id)?.size && (nested || display)) {
-        reject(rule, "NV_DEPENDENCY", "Nested visualization may require an excluded type rule",
-          nested ? "ExpandedItem" : "DisplayString");
-        excluded.push(rule);
+    let changed = true;
+    while (changed) {
+      changed = false;
+      for (const rule of rules) {
+        if (unsupported.get(rule.id)?.size) continue;
+        const dependency = nestedDependency(rule, excluded);
+        if (dependency) {
+          reject(rule, "NV_DEPENDENCY", "Nested visualization may require an excluded type rule", dependency);
+          excluded.push(rule);
+          changed = true;
+        }
       }
-    }
-  }
-  for (const rule of excluded) {
-    for (const dependent of dependents.get(rule.id) ?? []) {
-      if (unsupported.get(dependent.id)?.size) continue;
-      reject(dependent, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
-      excluded.push(dependent);
+      const current = rules.filter((rule) => unsupported.get(rule.id)?.size);
+      for (const rule of current) {
+        for (const dependent of dependents.get(rule.id) ?? []) {
+          if (unsupported.get(dependent.id)?.size) continue;
+          reject(dependent, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
+          excluded.push(dependent);
+          changed = true;
+        }
+      }
     }
   }
   return { diagnostics, unsupported, validations };

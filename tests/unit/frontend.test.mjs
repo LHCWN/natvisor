@@ -24,7 +24,8 @@ const validExpressions = [
   ["a==b", "binary"], ["a!=b", "binary"], ["a&b^c|d", "binary"], ["a&&b||c", "binary"], ["a?b:c?d:e", "conditional"],
   ["(unsigned long long)bits", "cast"], ["(void *)data", "cast"], ["(int*)data", "cast"], ["($T2 *)value", "cast"], ["sizeof(int)", "sizeof"],
   ["sizeof($T1)", "sizeof"], ["text,s8", "identifier"], ["size,x", "identifier"], ["data,[size]", "identifier"],
-  ["data,[size]sub", "identifier"],
+  ["data,[size]sub", "identifier"], ["1.5f", "float"], ["0.0", "float"], ["1e-3", "float"], ["unsigned(x)", "cast"],
+  ["(double)x", "cast"],
 ];
 for (const [text, kind] of validExpressions) {
   test(`expression accepts ${text}`, () => assert.equal(parseExpression(text).expression.kind, kind));
@@ -52,9 +53,10 @@ test("signed casts preserve the pointer suffix and distinguish signed char", () 
 
 const invalidExpressions = [
   "", "a=", "a += 1", "x; import os", "a.b()", "a()", "f(x, y)", "a[", "a[]", "a]", "a.", "a->",
-  "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2", '"text"', "a::", "sizeof(value)",
-  "sizeof(int", "sizeof int", "(double)x", "(struct Type*)p", "(Thing)p", "a ? b", "a ? b :", "x,,x", "x,view()", "x,view(two words)", "x,view(sample),",
+  "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2l", '"text"', "a::", "sizeof(value)",
+  "sizeof(int", "sizeof int", "(struct Type*)p", "(Thing)p", "a ? b", "a ? b :", "x,,x", "x,view()", "x,view(two words)", "x,view(sample),",
   "x,view(sample)nd", "x,[0]x", "a,[3", "$i", "$T1", "$foo", "a,b,c", "z@", "(a", "a +", "x ** 2 +",
+  "constructor(x)",
   "a" + "+a".repeat(130),
 ];
 for (const text of invalidExpressions) {
@@ -482,6 +484,144 @@ test("formatted CustomListItems items are emitted with preserved types", () => {
   const result = generate(custom('<Item Name="value">field,g</Item>'));
   assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
   assert.match(result.code, /yield "value", _format_child\(value, _member\(value, "field"\), "g"\)/);
+});
+test("floating-point expressions emit target arithmetic and numeric casts", () => {
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(type(display("{real * 2.0f + half / 2}") +
+      expand(item("real &gt; 0 ? real : 0.0f,g")), "FloatProbe"), undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /_constant_float\(value, "2\.0f"\)/);
+    assert.match(result.code, /_constant_float_type\(value, "0\.0f"\)/);
+    assert.match(result.code, /_make_float\(/);
+  }
+  const unsignedCast = generate(type(expand(item("unsigned((real &lt; 0 ? 0 : real) * 255.5f)"))));
+  assert.equal(unsignedCast.status, "success", JSON.stringify(unsignedCast.diagnostics));
+  assert.match(unsignedCast.code, /_cast\(value, "unsigned int", /);
+  for (const text of ["1.5l", "1.5L"]) {
+    const result = generate(type(display(`{${text}}`)));
+    assert.equal(result.status, "failure", text);
+    assert.ok(result.diagnostics.some(({ code }) => code === "NV_EXCEPTION" || code === "NV_EXPRESSION"));
+  }
+});
+test("local bit reinterpretation supports only width-preserving scalar dereferences", () => {
+  const xml = custom('<Variable Name="i" InitialValue="1"/>' +
+    '<Variable Name="f" InitialValue="*(float *)&amp;i"/><Item Name="f">f,g</Item>');
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /_reinterpret_local\(value, _locals\[0\], "float"\)/);
+    assert.match(result.code, /_reinterpret_local_type\(value, _local_layout\(_locals\[0\]\), "float"\)/);
+  }
+  for (const [text, expected] of [
+    ['<Variable Name="i" InitialValue="1"/><Variable Name="p" InitialValue="&amp;i"/>', "NV_LOCAL_ADDRESS"],
+    ['<Variable Name="i" InitialValue="1"/><Variable Name="p" InitialValue="(int *)&amp;i"/>', "NV_LOCAL_ADDRESS"],
+    ['<Variable Name="i" InitialValue="1"/><Variable Name="f" InitialValue="*(int **)&amp;i"/>', "NV_LOCAL_ADDRESS"],
+    ['<Variable Name="i" InitialValue="1"/><Variable Name="f" InitialValue="((float *)&amp;i)[0]"/>', "NV_LOCAL_ADDRESS"],
+    ['<Variable Name="i" InitialValue="1"/><Variable Name="f" InitialValue="*(void *)&amp;i"/>', "NV_LOCAL_ADDRESS"],
+    ['<Variable Name="i" InitialValue="1"/><Item Name="addr={&amp;i}">i</Item>', "NV_LOCAL_ADDRESS"],
+  ]) {
+    const result = generate(custom(text));
+    assert.equal(result.status, "failure", text);
+    assert.ok(result.diagnostics.some(({ code }) => code === expected), JSON.stringify(result.diagnostics));
+  }
+});
+
+const synthetic = (body, attrs = 'Name="row 1"') => `<Synthetic ${attrs}>${body}</Synthetic>`;
+test("Synthetic children expose summaries and nested expansions", () => {
+  const xml = type(display("parent") + expand(
+    synthetic(display("row [{x}]"), 'Name="row 1"') +
+    synthetic("<Expand>" + item("x") + item("y") +
+      synthetic(display("inner {x}"), 'Name="inner"') + "</Expand>", 'Name="nested"') +
+    synthetic(display("hidden"), 'Name="guarded" Condition="x &gt; 0"') +
+    synthetic(display("debug"), 'Name="viewer" IncludeView="debug"'),
+  ), "SyntheticProbe", 'Optional="true"');
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /_make_synthetic\(value, depth, view, "row 1", "s1:t1", _synthetic_0_0_summary, None, budget\)/);
+    assert.match(result.code, /def _synthetic_0_0_summary\(value, view=_DEFAULT_VIEW, depth=0\):/);
+    assert.match(result.code, /def _synthetic_0_1_children\(value, depth, budget, view=_DEFAULT_VIEW\):/);
+    assert.match(result.code, /def _synthetic_0_2_summary\(value, view=_DEFAULT_VIEW, depth=0\):/);
+    assert.match(result.code, /_member_type\(_layout_type\(value\), "x"\)/);
+  }
+});
+test("Synthetic names and children validate at the frontend", () => {
+  for (const [wrapper, expected] of [
+    [synthetic(display("row"), ""), "NV_ITEM_NAME"],
+    [synthetic(display("row"), 'Name=""'), "NV_ITEM_NAME"],
+    [synthetic(display("row"), 'Name="{x}"'), "NV_ITEM_NAME"],
+    [synthetic("<Other/>"), "NV_ELEMENT"],
+    [synthetic(display("row"), 'Name="row" Version="2"'), "NV_ATTRIBUTE"],
+    [synthetic(synthetic(display("inner")), 'Name="outer"'), "NV_ELEMENT"],
+    [synthetic(expand(synthetic(display("inner"), ""))), "NV_ITEM_NAME"],
+  ]) {
+    const result = generate(type(display("parent") + expand(wrapper)));
+    assert.equal(result.status, "failure", expected);
+    assert.ok(result.diagnostics.some(({ code }) => code === expected), JSON.stringify(result.diagnostics));
+  }
+});
+test("partial dependency analysis uses view visibility and known scalar casts", () => {
+  const xml = [
+    type(display("{unsupported()}"), "Child", 'IncludeView="debug"'),
+    type(display("{child}"), "ParentOther", 'IncludeView="brief"'),
+    type(display("{child,view(debug)}"), "ParentExplicit", 'IncludeView="parentview"'),
+    type(expand("<ExpandedItem>child</ExpandedItem>"), "ExpandedOther", 'IncludeView="brief"'),
+    type(expand("<ExpandedItem>child,view(debug)</ExpandedItem>"), "ExpandedExplicit", 'IncludeView="expandedview"'),
+    type(expand(synthetic(display("{child}"), 'Name="row"')), "SyntheticOther", 'IncludeView="syntheticother"'),
+    type(expand(synthetic(display("{child,view(debug)}"), 'Name="row"')), "SyntheticExplicit", 'IncludeView="syntheticview"'),
+    type(display("{*(int *)ptr}"), "KnownScalar"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+      ["skipped", "accepted", "skipped", "accepted", "skipped", "accepted", "skipped", "accepted"]);
+  }
+});
+
+test("selection fallbacks enter the partial nested dependency fixpoint", () => {
+  const xml = [
+    type(display("{bad()}"), "Thing", 'Priority="High" ExcludeView="debug"'),
+    type(display("fallback"), "Thing", 'Priority="Low"'),
+    type(display("{child,view(debug)}"), "Nested"),
+    type(display("independent"), "Independent"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+      ["skipped", "skipped", "skipped", "accepted"]);
+  }
+});
+
+test("partial mode tracks nested visualization dependencies inside Synthetic children", () => {
+  const xml = [
+    type(display("{unsupported()}"), "Child"),
+    type(expand(synthetic(display("{child}"), 'Name="row"')), "ParentDisplay"),
+    type(expand(synthetic("<Expand><ExpandedItem>child</ExpandedItem></Expand>", 'Name="nested"')), "ParentExpanded"),
+    type(expand(synthetic(display("{count,d}"), 'Name="scalar"')), "ScalarOnly"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+      ["skipped", "skipped", "skipped", "accepted"]);
+    for (const index of [1, 2]) {
+      assert.ok(result.coverage.rules[index].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+    }
+  }
+});
+test("Synthetic display checks participate in Optional layout validation", () => {
+  const xml = type(display("parent") + expand(synthetic(display("{missing}"), 'Name="row"')),
+    "Probe", 'Optional="true"');
+  const result = generate(xml);
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.match(result.code, /def _validate_0\(value, view, text\):/);
+  assert.match(result.code, /_member_type\(_layout_type\(value\), "missing"\)/);
+  const unreachable = generate(type(display("parent") +
+    expand(synthetic(display("ok") + display("{missing}"), 'Name="row"')), "Probe", 'Optional="true"'));
+  assert.equal(unreachable.status, "success", JSON.stringify(unreachable.diagnostics));
+  assert.doesNotMatch(unreachable.code, /"missing"/);
 });
 
 test("string view is emitted as a text projection and validated independently", () => {

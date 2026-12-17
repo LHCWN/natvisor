@@ -31,7 +31,7 @@ The LLDB probe identifies both live stops by the name assigned to the breakpoint
 
 After the second probe, the runner resumes the inferior and checks its exit status. The stderr capture waits for the debugger and any helper still writing to the pipe. The runner accepts the normal `lldb-server exiting...` banner and its unterminated prefix on Windows. Other server errors still fail the job.
 
-GitHub Actions fetches the pinned checkouts and checks the diagnostic output for the original GLM Natvis on both generators. It runs the GLM formatted-vector and Boolean-vector fixture and the nlohmann/json scalar fixture with the original Natvis in GDB and LLDB under CLANG64 and in GDB under UCRT64. To reproduce CLANG64 locally, run these commands in native PowerShell.
+GitHub Actions fetches the pinned checkouts and checks coverage for the original GLM Natvis on both generators. It runs the GLM vector, quaternion, and matrix fixture and the nlohmann/json scalar fixture with the original Natvis in GDB and LLDB under CLANG64 and in GDB under UCRT64. To reproduce CLANG64 locally, run these commands in native PowerShell.
 
 ```powershell
 ./scripts/fetch-corpus.ps1

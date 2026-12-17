@@ -35,8 +35,11 @@ def _custom_step(budget):
 
 
 def _local_type(tp):
-    if _type_kind(tp) not in ("int", "bool", "pointer"):
-        raise _RenderError("visualizer variable requires an integer, bool or pointer type")
+    kind = _type_kind(tp)
+    if kind not in ("int", "bool", "pointer", "float"):
+        raise _RenderError("visualizer variable requires a scalar or pointer type")
+    if kind == "float" and _type_size(tp) not in (4, 8):
+        raise _RenderError("visualizer floating-point variable requires 32 or 64 bits")
     return tp
 
 
@@ -47,16 +50,25 @@ def _local_initial(value):
 
 def _assignment_type(target, source):
     kind = _type_kind(_local_type(target))
+    source_kind = _type_kind(source)
     if target == source:
         return target
     if kind == "pointer":
-        if _type_kind(source) == "pointer":
+        if source_kind == "pointer":
             if _pointee(target) != _pointee(source) and not _void_type(_pointee(source)):
                 raise _RenderError("incompatible visualizer pointer assignment")
         else:
             _int_type(source)
+    elif kind == "float":
+        if source_kind not in ("int", "bool", "float"):
+            raise _RenderError("incompatible visualizer assignment")
+        if source_kind != "float":
+            _int_type(source)
     else:
-        _int_type(source)
+        if source_kind == "float":
+            pass
+        else:
+            _int_type(source)
     return target
 
 
@@ -64,13 +76,31 @@ def _assign_local(context, previous, value):
     target = _assignment_type(_type(previous), _type(value))
     if target == _type(value):
         return value
-    if _type_kind(target) == "pointer":
+    kind = _type_kind(target)
+    if kind == "pointer":
         number = _address(value) if _kind(value) == "pointer" else _integer(value)
         if number != 0:
             raise _RenderError("only zero may be assigned across pointer types")
         return _make(context, target, 0)
-    if _type_kind(target) == "bool":
+    if kind == "bool":
         return _boolean(context, _truth(value))
+    if kind == "float":
+        if _kind(value) == "float":
+            number = _float(value)
+        elif _kind(value) in ("int", "bool"):
+            number = float(_integer(value))
+        else:
+            raise _RenderError("unsupported floating-point assignment")
+        return _make_float(context, target, _narrow_float(number, target))
+    if _kind(value) == "float":
+        number = _float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise _RenderError("floating-point assignment is not finite")
+        number = int(number)
+        bits, signed, _ = _int_type(target)
+        if not _fits(number, bits, signed):
+            raise _RenderError("floating-point assignment out of range")
+        return _make_int(context, number, target)
     return _make_int(context, _integer(value), target, wrap=True)
 
 
@@ -135,9 +165,11 @@ class _Nodes:
         return self.cache[index] if index < len(self.cache) else None
 
 
-def _pairs(expand, value):
+def _pairs(expand, value, depth=0, view=_DEFAULT_VIEW, budget=None):
+    if budget is None:
+        budget = [_MAX_STEPS]
     remaining = _MAX_CHILDREN
-    for count, read, _ in expand(value, 0, [_MAX_STEPS]):
+    for count, read, _ in expand(value, depth, budget, view):
         for i in range(min(remaining, count)):
             pair = read.get(i) if isinstance(read, _Nodes) else read(i)
             if pair is None:

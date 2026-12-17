@@ -1,6 +1,7 @@
 export const lldbImports = String.raw`
 import lldb
 import json
+import math
 import re
 import struct
 import sys
@@ -11,6 +12,7 @@ _json_quote = lambda text: json.dumps(text, ensure_ascii=False)
 
 export const lldbValues = String.raw`
 _EXPECTED = (_RenderError,)
+_SYNTHETIC = {}
 
 
 def _checked(value):
@@ -247,6 +249,37 @@ def _make(context, tp, number, name="value"):
     return _checked(target.CreateValueFromData(name, data, tp))
 
 
+def _make_synthetic(parent, depth, view, name, rule_id, summary, children, budget):
+    target = parent.GetTarget()
+    tp = parent.GetType()
+    size = _type_size(tp)
+    error = lldb.SBError()
+    data = lldb.SBData()
+    data.SetDataWithOwnership(error, bytes(size), target.GetByteOrder(), target.GetAddressByteSize())
+    if error.Fail():
+        raise _RenderError(error.GetCString() or "cannot create synthetic child data")
+    value = target.CreateValueFromData(name, data, tp)
+    if not value.IsValid():
+        raise _RenderError("cannot create synthetic child value")
+    entry = (rule_id, summary, children, _raw(parent), depth, view, budget)
+    raw = value.GetNonSyntheticValue()
+    raw.SetSyntheticChildrenGenerated(True)
+    _SYNTHETIC[value.GetID()] = entry
+    _SYNTHETIC[raw.GetID()] = entry
+    if hasattr(raw, "SetTypeSynthetic"):
+        raw.SetTypeSynthetic(lldb.SBTypeSynthetic.CreateWithClassName(_REGISTRATION + "._SyntheticChild"))
+    return value
+
+
+def _synthetic_entry(value):
+    if not _SYNTHETIC:
+        return None
+    entry = _SYNTHETIC.get(value.GetID())
+    if entry is not None:
+        return entry
+    return _SYNTHETIC.get(value.GetNonSyntheticValue().GetID())
+
+
 def _make_float(context, tp, number, name="value"):
     size = _type_size(tp)
     if size == 4:
@@ -390,6 +423,15 @@ def _type_name(value):
 
 export const lldbRegistration = String.raw`
 def _summary(value, _dictionary):
+    entry = _synthetic_entry(value)
+    if entry is not None:
+        rule_id, summary, _children, parent, depth, view, _budget = entry
+        if summary is None:
+            return ""
+        try:
+            return summary(parent, view, depth + 1) or ""
+        except _EXPECTED as error:
+            return _message(rule_id, error)
     rule = _select(value, text=_STRING_VIEW)
     if rule is None or rule[1] is None:
         return ""
@@ -399,30 +441,29 @@ def _summary(value, _dictionary):
         return _message(rule[0], error)
 
 
-class _Synthetic:
+class _ChildrenProvider:
     def __init__(self, value, _dictionary):
         self.value = value
+        self.parts = None
+        self.cache = {}
+        self.rule = None
+        self.rule_id = None
         self.update()
 
     def update(self):
         self.parts = None
         self.cache = {}
         self.rule = None
+        self.rule_id = None
         return False
 
     def _parts(self):
         if self.parts is not None:
             return self.parts
-        self.rule = _select(self.value, text=_STRING_VIEW)
         self.parts = []
         remaining = _MAX_CHILDREN
         try:
-            raw = _raw(self.value)
-            if self.rule is None or self.rule[2] is None:
-                segments = (_raw_segment(raw),)
-            else:
-                segments = self.rule[2](raw, 0, [_MAX_STEPS])
-            for count, read, names in segments:
+            for count, read, names in self._segments():
                 if isinstance(read, _Nodes):
                     # LLDB asks for the exact count before requesting children.
                     if min(count, remaining):
@@ -441,7 +482,7 @@ class _Synthetic:
         return self.parts
 
     def _report(self, error):
-        print(_message(self.rule[0] if self.rule is not None else "synthetic", error))
+        print(_message(self.rule_id or "synthetic", error))
 
     def num_children(self, max_count=None):
         count = sum(size for size, _, _ in self._parts())
@@ -460,6 +501,9 @@ class _Synthetic:
             if offset < count:
                 try:
                     name, value = read(offset)
+                    if _synthetic_entry(value) is not None:
+                        self.cache[index] = value
+                        return value
                     # Clone preserves storage metadata when there is a load
                     # address. A file-backed bitfield needs its extracted
                     # number, since GetData exposes the backing bytes.
@@ -495,12 +539,42 @@ class _Synthetic:
         return -1
 
 
+def _synthetic_segments(provider, entry):
+    rule_id, _summary, children, parent, depth, view, budget = entry
+    provider.rule_id = rule_id
+    if children is None:
+        return ()
+    if depth >= _MAX_DEPTH:
+        raise _RenderError("nested expansion depth exceeded")
+    return children(parent, depth + 1, budget, view)
+
+
+class _Synthetic(_ChildrenProvider):
+    def _segments(self):
+        entry = _synthetic_entry(self.value)
+        if entry is not None:
+            return _synthetic_segments(self, entry)
+        self.rule = _select(self.value, text=_STRING_VIEW)
+        self.rule_id = self.rule[0] if self.rule is not None else None
+        raw = _raw(self.value)
+        if self.rule is None or self.rule[2] is None:
+            return (_raw_segment(raw),)
+        return self.rule[2](raw, 0, [_MAX_STEPS])
+
+
+class _SyntheticChild(_ChildrenProvider):
+    def _segments(self):
+        entry = _synthetic_entry(self.value)
+        return () if entry is None else _synthetic_segments(self, entry)
+
+
 def _register(debugger, _dictionary):
     # LLDB resolves callbacks by qualified Python name inside its session.
     # Publish them under a stable name independent of the imported filename.
     module = types.ModuleType(_REGISTRATION)
     module._summary = _summary
     module._Synthetic = _Synthetic
+    module._SyntheticChild = _SyntheticChild
     sys.modules[_REGISTRATION] = module
     result = lldb.SBCommandReturnObject()
     debugger.GetCommandInterpreter().HandleCommand("script import " + _REGISTRATION, result)
@@ -516,7 +590,10 @@ def _register(debugger, _dictionary):
         if not _visible_rule(rule, _DEFAULT_VIEW):
             continue
         summary, synthetic = providers.get(regex.pattern, (False, False))
-        providers[regex.pattern] = (summary or rule[1] is not None, synthetic or rule[2] is not None)
+        providers[regex.pattern] = (
+            summary or rule[1] is not None or (len(rule) > 5 and rule[5]),
+            synthetic or rule[2] is not None,
+        )
     for regex, (has_summary, has_synthetic) in providers.items():
         specifier = lldb.SBTypeNameSpecifier(regex, True)
         if has_summary:

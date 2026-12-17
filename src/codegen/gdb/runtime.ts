@@ -1,13 +1,19 @@
 export const gdbImports = String.raw`
 import gdb
 import json
+import math
 import re
+import struct
 
 _json_quote = lambda text: json.dumps(text, ensure_ascii=False)
 `;
 
 export const gdbValues = String.raw`
 _EXPECTED = (_RenderError, gdb.error)
+_SYNTHETIC = {}
+if not hasattr(gdb, "_natvisor_synthetic_serial"):
+    gdb._natvisor_synthetic_serial = [1]
+_synthetic_serial = gdb._natvisor_synthetic_serial
 
 
 def _checked(value):
@@ -95,8 +101,11 @@ def _integer(value):
 
 
 def _float(value):
-    if _kind(value) != "float":
+    tp = _type(value)
+    if _type_kind(tp) != "float":
         raise _RenderError("expected floating-point value")
+    if _type_size(tp) not in (4, 8):
+        raise _RenderError("unsupported floating-point width")
     return float(value)
 
 
@@ -189,6 +198,40 @@ def _typedef_type(_context, name):
 
 def _make(context, tp, number):
     return gdb.Value(number).cast(tp)
+
+
+def _make_float(context, tp, number, name="value"):
+    size = _type_size(tp)
+    if size not in (4, 8):
+        raise _RenderError("unsupported floating-point width")
+    try:
+        if size == 4:
+            number = struct.unpack("<f", struct.pack("<f", number))[0]
+        return gdb.Value(number).cast(tp)
+    except (OverflowError, struct.error, gdb.error):
+        raise _RenderError("cannot create floating-point value")
+
+
+def _make_synthetic(parent, depth, view, name, rule_id, summary, children, budget):
+    tp = _named_type(parent, "void *")
+    width = _type_size(tp)
+    base = 0x4e41545600000000 if width >= 8 else 0xde410000
+    token = base + _synthetic_serial[0]
+    _synthetic_serial[0] += 1
+    _SYNTHETIC[token] = (rule_id, summary, children, parent, depth, view, budget)
+    return _make(parent, tp, token)
+
+
+def _synthetic_entry(value):
+    if not _SYNTHETIC:
+        return None
+    try:
+        tp = _type(value)
+        if _type_kind(tp) != "pointer" or not _void_type(_pointee(tp)):
+            return None
+        return _SYNTHETIC.get(_address(value))
+    except _EXPECTED:
+        return None
 
 
 def _item_format_type(tp, specification):
@@ -305,7 +348,38 @@ class _ExpandedPrinter(_Printer):
             gdb.write(_message(self.rule[0], error) + "\n", gdb.STDERR)
 
 
+class _SyntheticPrinter:
+    _natvisor_synthetic = True
+
+    def __init__(self, entry):
+        self.rule_id, self.summary_fn, self.children_fn, self.parent, self.depth, self.view, self.budget = entry
+
+    def to_string(self):
+        if self.summary_fn is None:
+            return None
+        try:
+            return self.summary_fn(self.parent, self.view, self.depth + 1)
+        except _EXPECTED as error:
+            return _message(self.rule_id, error)
+
+    def children(self):
+        if self.children_fn is None:
+            return
+        try:
+            if self.depth >= _MAX_DEPTH:
+                raise _RenderError("nested expansion depth exceeded")
+            for name, child in _pairs(self.children_fn, self.parent, self.depth + 1, self.view, self.budget):
+                if _kind(child) in ("int", "bool", "float", "pointer") and child.is_lazy:
+                    child.fetch_lazy()
+                yield name, child
+        except _EXPECTED as error:
+            gdb.write(_message(self.rule_id, error) + "\n", gdb.STDERR)
+
+
 def _lookup(value):
+    synthetic = _synthetic_entry(value)
+    if synthetic is not None:
+        return _SyntheticPrinter(synthetic)
     rule = _select(value, text=_STRING_VIEW)
     if rule is None:
         return None

@@ -1,4 +1,5 @@
-import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, Guard, Rule, GenerationOptions, Target, ViewFilter } from "../model.js";
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, Guard, Rule, GenerationOptions, Synthetic, Target, ViewFilter } from "../model.js";
+import { localReinterpretation } from "../frontend/expressions.js";
 import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
 import { Python, literal } from "./python.js";
@@ -19,6 +20,7 @@ function lower(expr: Expression, value: string, owner: string): string {
       if (expr.name === "nullptr") return `_make(${owner}, _named_type(${owner}, "void *"), 0)`;
       return `_member(${value}, ${literal(expr.name)})`;
     case "integer": return `_constant(${owner}, ${literal(expr.text)})`;
+    case "float": return `_constant_float(${owner}, ${literal(expr.text)})`;
     case "bool": return `_boolean(${owner}, ${expr.value ? "True" : "False"})`;
     case "member": {
       const base = lower(expr.object, value, owner);
@@ -27,9 +29,14 @@ function lower(expr: Expression, value: string, owner: string): string {
     case "index": return `_index(${lower(expr.object, value, owner)}, _integer(${lower(expr.index, value, owner)}))`;
     case "cast": return `_cast(${owner}, ${literal(expr.type)}, ${lower(expr.object, value, owner)})`;
     case "sizeof": return `_sizeof(${owner}, ${literal(expr.type)})`;
-    case "unary":
+    case "unary": {
+      const reinterpreted = localReinterpretation(expr);
+      if (reinterpreted) {
+        return `_reinterpret_local(${owner}, _locals[${reinterpreted.slot}], ${literal(reinterpreted.type)})`;
+      }
       if (expr.operator === "*" && expr.object.kind === "identifier" && expr.object.name === "this") return value;
       return `_unary(${owner}, ${literal(expr.operator)}, ${lower(expr.object, value, owner)})`;
+    }
     case "binary": {
       const left = lower(expr.left, value, owner);
       const right = lower(expr.right, value, owner);
@@ -64,6 +71,7 @@ function expressionType(expr: Expression, layout: string, owner: string): string
       if (expr.name === "nullptr") return "_named_type(" + owner + ', "void *")';
       return "_member_type(" + layout + ", " + literal(expr.name) + ")";
     case "integer": return "_constant_type(" + owner + ", " + literal(expr.text) + ")[0]";
+    case "float": return "_constant_float_type(" + owner + ", " + literal(expr.text) + ")[0]";
     case "bool": return "_named_type(" + owner + ', "bool")';
     case "member": {
       const base = nested(expr.object);
@@ -73,6 +81,10 @@ function expressionType(expr: Expression, layout: string, owner: string): string
     case "cast": return "_cast_type(" + owner + ", " + literal(expr.type) + ", " + nested(expr.object) + ")";
     case "sizeof": return "_sizeof_type(" + owner + ", " + literal(expr.type) + ")";
     case "unary": {
+      const reinterpreted = localReinterpretation(expr);
+      if (reinterpreted) {
+        return `_reinterpret_local_type(${owner}, _local_layout(_locals[${reinterpreted.slot}]), ${literal(reinterpreted.type)})`;
+      }
       const type = nested(expr.object);
       if (expr.operator === "*") return "_pointer_layout(" + type + ")";
       if (expr.operator === "&") return "_pointer_type(" + type + ")";
@@ -152,10 +164,19 @@ function formattedExpression(expr: Expression, format?: Format): string {
   return format ? `_format_child(value, ${value}, ${literal(format)})` : value;
 }
 
+function syntheticChecks(item: Synthetic): string[] {
+  return [
+    ...reachableDisplays(item.displays).flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts))),
+    ...(item.expansion?.flatMap((entry) => requiredChecks(entry, expansionChecks(entry))) ?? []),
+  ];
+}
+
 function expansionChecks(item: Expansion): string[] {
   switch (item.kind) {
     case "custom":
       return [item.binding + "_layout(value, view)"];
+    case "synthetic":
+      return syntheticChecks(item);
     case "item":
       return valueChecks(item.value, item.format);
     case "expanded":
@@ -309,12 +330,28 @@ function emitCustomList(out: Python, list: CustomList): void {
   out.line();
 }
 
-function expansion(out: Python, item: Expansion, index: number): void {
+interface SyntheticContext {
+  readonly ruleIndex: number;
+  readonly ruleId: string;
+  readonly ids: ReadonlyMap<Synthetic, number>;
+}
+
+function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticContext): void {
   guarded(out, item, () => expansionChecks(item), () => {
     switch (item.kind) {
       case "custom":
         out.line("yield " + item.binding + "(value, view, depth, budget)");
         break;
+      case "synthetic": {
+        const id = ctx.ids.get(item);
+        if (id === undefined) throw new Error("Missing synthetic node identifier");
+        const summary = item.displays.length ? `_synthetic_${ctx.ruleIndex}_${id}_summary` : "None";
+        const children = item.expansion ? `_synthetic_${ctx.ruleIndex}_${id}_children` : "None";
+        out.line(`yield (1, lambda i: (${literal(item.name)}, ` +
+          `_make_synthetic(value, depth, view, ${literal(item.name)}, ${literal(ctx.ruleId)}, ${summary}, ${children}, budget)), ` +
+          `lambda i: ${literal(item.name)})`);
+        break;
+      }
       case "item":
         out.line(`yield (1, lambda i: (${literal(item.name)}, ${formattedExpression(item.value, item.format)}), lambda i: ${literal(item.name)})`);
         break;
@@ -383,8 +420,26 @@ function emitDisplays(out: Python, displays: readonly Display[]): void {
   }
 }
 
+function allExpansions(items: readonly Expansion[] | undefined): Expansion[] {
+  const result: Expansion[] = [];
+  function visit(list: readonly Expansion[] | undefined): void {
+    for (const item of list ?? []) {
+      result.push(item);
+      if (item.kind === "synthetic" && item.expansion) visit(item.expansion);
+    }
+  }
+  visit(items);
+  return result;
+}
+
 function emitRule(out: Python, rule: Rule, index: number, validate: boolean): void {
-  for (const item of rule.expansion ?? []) if (item.kind === "custom") emitCustomList(out, item);
+  const expansions = allExpansions(rule.expansion);
+  const syntheticNodes = expansions.filter((item): item is Synthetic => item.kind === "synthetic");
+  const ctx: SyntheticContext = {
+    ruleIndex: index, ruleId: rule.id,
+    ids: new Map(syntheticNodes.map((node, id) => [node, id] as const)),
+  };
+  for (const item of expansions) if (item.kind === "custom") emitCustomList(out, item);
   for (const intrinsic of rule.intrinsics) {
     for (const typeOnly of [false, true]) {
       const name = intrinsic.binding + (typeOnly ? "_type" : "");
@@ -402,6 +457,22 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
       });
     }
     out.line();
+  }
+  for (const [id, node] of syntheticNodes.entries()) {
+    if (node.displays.length) {
+      out.block(`def _synthetic_${index}_${id}_summary(value, view=_DEFAULT_VIEW, depth=0)`, () => {
+        emitDisplays(out, node.displays);
+        if (node.displays.every(canSkip)) out.line("return None");
+      });
+      out.line();
+    }
+    if (node.expansion) {
+      out.block(`def _synthetic_${index}_${id}_children(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
+        if (!node.expansion?.length) out.line("yield from ()");
+        else node.expansion.forEach((item, ordinal) => expansion(out, item, ordinal, ctx));
+      });
+      out.line();
+    }
   }
   if (validate) {
     out.block("def _validate_" + index + "(value, view, text)", () => {
@@ -434,7 +505,7 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
   if (rule.expansion) {
     out.block(`def _children_${index}(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
       if (!rule.expansion?.length) out.line("yield from ()");
-      else rule.expansion.forEach((item, ordinal) => expansion(out, item, ordinal));
+      else rule.expansion.forEach((item, ordinal) => expansion(out, item, ordinal, ctx));
     });
     out.line();
   }
@@ -494,7 +565,10 @@ export function emit(
       const validation = validate ? "_validate_" + index : "None";
       const visible = viewCondition(rule);
       const filter = visible ? "lambda view: " + visible : "None";
-      out.line("_rule_" + index + " = (" + [literal(rule.id), summary, children, validation, filter].join(", ") + ")");
+      const hasSyntheticSummary = allExpansions(rule.expansion).some((item) => item.kind === "synthetic" && item.displays.length > 0);
+      out.line("_rule_" + index + " = (" + [
+        literal(rule.id), summary, children, validation, filter, hasSyntheticSummary ? "True" : "False",
+      ].join(", ") + ")");
       out.line();
     });
     const entries = rules.flatMap((rule, index) => patterns(rule).map((pattern) => ({ rule, index, pattern })));

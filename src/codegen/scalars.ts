@@ -76,6 +76,24 @@ def _constant(context, text):
     return _make(context, tp, number)
 
 
+def _constant_float_type(context, text):
+    suffix = text[-1:]
+    name = "float" if suffix in ("f", "F") else "double"
+    body = text[:-1] if suffix in ("f", "F") else text
+    try:
+        number = float(body)
+    except ValueError:
+        raise _RenderError("invalid floating-point literal")
+    if number != number or number in (float("inf"), float("-inf")):
+        raise _RenderError("floating-point literal out of range")
+    return _named_type(context, name), number
+
+
+def _constant_float(context, text):
+    tp, number = _constant_float_type(context, text)
+    return _make_float(context, tp, number)
+
+
 def _boolean(context, outcome):
     return _make(context, _named_type(context, "bool"), int(outcome))
 
@@ -88,7 +106,41 @@ def _truth(value):
     return _integer(value) != 0
 
 
+def _numeric_float(value):
+    if _kind(value) == "float":
+        return _float(value)
+    return float(_integer(value))
+
+
+def _narrow_float(number, tp):
+    size = _type_size(tp)
+    if size == 4:
+        try:
+            return struct.unpack("<f", struct.pack("<f", number))[0]
+        except OverflowError:
+            return math.copysign(float("inf"), number)
+        except struct.error:
+            raise _RenderError("invalid floating-point result")
+    if size == 8:
+        return number
+    raise _RenderError("unsupported floating-point width")
+
+
+def _float_usual(context, a, b):
+    floating = [tp for tp in (a, b) if _type_kind(tp) == "float"]
+    if not floating:
+        raise _RenderError("expected floating-point type")
+    for tp in floating:
+        if _type_size(tp) not in (4, 8):
+            raise _RenderError("unsupported floating-point width")
+    if any(_type_size(tp) == 8 for tp in floating):
+        return _named_type(context, "double")
+    return _named_type(context, "float")
+
+
 def _promote(context, tp):
+    if _type_kind(tp) == "float":
+        return tp
     tp = _integer_base(tp)
     bits, signed, rank = _int_type(tp)
     if rank < 2:
@@ -139,13 +191,62 @@ def _cast_type(context, name, operand):
     target = _named_type(context, name)
     if name == "bool":
         return _logical_type(context, operand)
-    if _type_kind(target) == "pointer":
-        if _type_kind(operand) != "pointer":
+    target_kind, operand_kind = _type_kind(target), _type_kind(operand)
+    if target_kind == "pointer":
+        if operand_kind != "pointer":
+            if operand_kind == "float":
+                raise _RenderError("pointer cast requires an integer or pointer")
+            _int_type(operand)
+    elif target_kind == "float":
+        if operand_kind not in ("int", "bool", "float"):
+            raise _RenderError("unsupported floating-point cast")
+        if operand_kind != "float":
             _int_type(operand)
     else:
         _int_type(target)
-        _int_type(operand)
+        if operand_kind != "float":
+            _int_type(operand)
     return target
+
+
+def _reinterpret_local_type(context, source, name):
+    target = _named_type(context, name)
+    if _type_kind(source) not in ("int", "float") or _type_kind(target) not in ("int", "float"):
+        raise _RenderError("local bit reinterpretation requires scalar integer or floating-point types")
+    if _is_enum(source) or _is_enum(target):
+        raise _RenderError("local bit reinterpretation does not support enum types")
+    if _type_size(source) != _type_size(target):
+        raise _RenderError("local bit reinterpretation requires matching type widths")
+    return target
+
+
+def _reinterpret_local(context, value, name):
+    source = _type(value)
+    target = _reinterpret_local_type(context, source, name)
+    size = _type_size(source)
+    if _type_kind(source) == "float":
+        if size == 4:
+            payload = struct.pack("<f", _float(value))
+        elif size == 8:
+            payload = struct.pack("<d", _float(value))
+        else:
+            raise _RenderError("unsupported floating-point width")
+    else:
+        bits, _signed, _ = _int_type(source)
+        payload = (_integer(value) % (1 << bits)).to_bytes(size, "little")
+    if _type_kind(target) == "float":
+        if size == 4:
+            number = struct.unpack("<f", payload)[0]
+        elif size == 8:
+            number = struct.unpack("<d", payload)[0]
+        else:
+            raise _RenderError("unsupported floating-point width")
+        return _make_float(context, target, number)
+    bits, signed, _ = _int_type(target)
+    number = int.from_bytes(payload, "little")
+    if signed and number >= (1 << (bits - 1)):
+        number -= 1 << bits
+    return _make_int(context, number, target)
 
 
 def _sizeof_type(context, name):
@@ -174,6 +275,15 @@ def _binary_type(context, op, left, right):
         if lp != rp and (op == "+" or (op == "-" and lp)):
             return left if lp else right
         raise _RenderError("unsupported pointer operation")
+    left_kind, right_kind = _type_kind(left), _type_kind(right)
+    if left_kind == "float" or right_kind == "float":
+        if left_kind not in ("int", "bool", "float") or right_kind not in ("int", "bool", "float"):
+            raise _RenderError("unsupported floating-point operand")
+        if op in ("==", "!=", "<", "<=", ">", ">="):
+            return _named_type(context, "bool")
+        if op in ("+", "-", "*", "/"):
+            return _float_usual(context, left, right)
+        raise _RenderError("unsupported floating-point operation")
     _int_type(right)
     tp = _promote(context, left) if op in ("<<", ">>") else _usual(context, left, right)
     return _named_type(context, "bool") if op in ("==", "!=", "<", "<=", ">", ">=") else tp
@@ -187,8 +297,12 @@ def _conditional_type(context, condition, yes, no):
 def _ternary_type(context, yes, no):
     if yes == no:
         return yes
-    if _type_kind(yes) in ("int", "bool") and _type_kind(no) in ("int", "bool"):
+    yes_kind, no_kind = _type_kind(yes), _type_kind(no)
+    if yes_kind in ("int", "bool") and no_kind in ("int", "bool"):
         return _usual(context, yes, no)
+    if yes_kind == "float" or no_kind == "float":
+        if yes_kind in ("int", "bool", "float") and no_kind in ("int", "bool", "float"):
+            return _float_usual(context, yes, no)
     raise _RenderError("conditional arms have unsupported mixed types")
 
 
@@ -197,6 +311,8 @@ def _ternary(context, condition, yes, no, yes_type, no_type):
     value = yes() if condition else no()
     if _type(value) == tp:
         return value
+    if _type_kind(tp) == "float":
+        return _make_float(context, tp, _narrow_float(_numeric_float(value), tp))
     return _make_int(context, _integer(value), tp)
 
 
@@ -226,12 +342,32 @@ def _cast(context, name, value):
     tp = _named_type(context, name)
     if name == "bool":
         return _boolean(context, _truth(value))
-    if _type_kind(tp) == "pointer":
+    kind = _type_kind(tp)
+    if kind == "pointer":
         if _kind(value) == "pointer":
             return _make(context, tp, _address(value))
+        if _kind(value) == "float":
+            raise _RenderError("only zero may be cast from integer to pointer")
         if _integer(value) == 0:
             return _make(context, tp, 0)
         raise _RenderError("only zero may be cast from integer to pointer")
+    if kind == "float":
+        if _kind(value) == "float":
+            number = _float(value)
+        elif _kind(value) in ("int", "bool"):
+            number = float(_integer(value))
+        else:
+            raise _RenderError("unsupported cast to floating-point type")
+        return _make_float(context, tp, _narrow_float(number, tp))
+    if _kind(value) == "float":
+        number = _float(value)
+        if number != number or number in (float("inf"), float("-inf")):
+            raise _RenderError("floating-point conversion is not finite")
+        number = int(number)
+        bits, signed, _ = _int_type(tp)
+        if not _fits(number, bits, signed):
+            raise _RenderError("floating-point conversion out of range")
+        return _make_int(context, number, tp)
     return _make_int(context, _integer(value), tp, wrap=True)
 
 
@@ -246,7 +382,14 @@ def _unary(context, operator, value):
         return _address_of(value)
     if operator == "!":
         return _boolean(context, not _truth(value))
-    tp = _promote(context, _type(value))
+    tp = _type(value)
+    if _type_kind(tp) == "float":
+        if operator == "+":
+            return value
+        if operator == "-":
+            return _make_float(context, tp, -_float(value))
+        raise _RenderError("unsupported floating-point unary operation")
+    tp = _promote(context, tp)
     number = _integer(value)
     result = -number if operator == "-" else ~number if operator == "~" else number
     return _make_int(context, result, tp)
@@ -280,9 +423,46 @@ def _pointer_op(context, operator, left, right):
     raise _RenderError("unsupported pointer operation")
 
 
+def _float_binary(context, op, left, right):
+    tp = _float_usual(context, _type(left), _type(right))
+    a = _narrow_float(_numeric_float(left), tp)
+    b = _narrow_float(_numeric_float(right), tp)
+    if op == "==":
+        return _boolean(context, a == b)
+    if op == "!=":
+        return _boolean(context, a != b)
+    if op == "<":
+        return _boolean(context, a < b)
+    if op == "<=":
+        return _boolean(context, a <= b)
+    if op == ">":
+        return _boolean(context, a > b)
+    if op == ">=":
+        return _boolean(context, a >= b)
+    if op not in ("+", "-", "*", "/"):
+        raise _RenderError("unsupported floating-point operation")
+    if op == "+":
+        result = a + b
+    elif op == "-":
+        result = a - b
+    elif op == "*":
+        result = a * b
+    elif b == 0.0:
+        if a == 0.0 or a != a:
+            result = float("nan")
+        else:
+            sign = (a > 0.0) == (math.copysign(1.0, b) > 0.0)
+            result = float("inf") if sign else float("-inf")
+    else:
+        result = a / b
+    return _make_float(context, tp, _narrow_float(result, tp))
+
+
 def _binary(context, op, left, right):
     if "pointer" in (_kind(left), _kind(right)):
         return _pointer_op(context, op, left, right)
+    if _kind(left) == "float" or _kind(right) == "float":
+        return _float_binary(context, op, left, right)
     a, b = _integer(left), _integer(right)
     if op in ("<<", ">>"):
         tp = _promote(context, _type(left))

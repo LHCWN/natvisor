@@ -1,5 +1,7 @@
 const child = (name, value, type = "int") => [name, type, String(value)];
 const indexed = (values) => values.map((value, index) => child(`[${index}]`, value));
+const syntheticChild = (name, summary, children = []) =>
+  [name, "synthetic", summary, ...(children.length ? [children] : [])];
 const scenario = (variable, summary, children = [], extra = {}) => ({ variable, summary, children, ...extra });
 
 export function expectations(windows, view = "", stringView = false) {
@@ -101,6 +103,22 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("formatted_custom", "formatted custom", [
       child("item-0", 1), child("item-1", 2), child("item-2", 3),
     ]),
+    scenario("float_math", "3.5; 1.25; 1.5", [
+      child("k", 3, "float"), child("n", 1.5, "float"),
+      child("fbits", 1077936128, "unsigned int"), child("reinterpreted", 1, "float"),
+      child("double bits", "4617315517961601024", "long long"),
+      child("from double bits", 5, "double"), child("cast", 383, "unsigned int"),
+      child("mixed", "1e+300", "double"), child("equal", "true", "bool"),
+      child("overflow", "inf", "float"),
+    ]),
+    scenario("synthetic_items", "synthetic 3+4", [
+      syntheticChild("[color]", "hex=304"),
+      syntheticChild("row 1", "[10 20]"),
+      syntheticChild("row 2", "[30 40]"),
+      syntheticChild("columns", null, [
+        child("col 1", 10), child("col 2", 30), syntheticChild("inner", "sum=7"),
+      ]),
+    ], { lookup: syntheticChild("[color]", "hex=304") }),
     scenario("stuck", "bounded", [], { error: "CustomListItems traversal budget exhausted" }),
     scenario("limited", "partial list", [child("initial", 11)], { error: "CustomListItems traversal budget exhausted" }),
   ];

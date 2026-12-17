@@ -5,28 +5,11 @@ import { join, resolve } from "node:path";
 import { transpile } from "natvisor";
 import { loadCorpus, projects } from "./projects.mjs";
 
-function verifyGlmDiagnostics(coverage) {
-  const expectations = [
-    ["glm::vec<2,float,*>", "NV_LOCAL_ADDRESS"],
-    ["glm::vec<3,float,*>", "NV_LOCAL_ADDRESS"],
-    ["glm::vec<3,float,*>", "NV_ELEMENT"],
-    ["glm::vec<4,float,*>", "NV_LOCAL_ADDRESS"],
-    ["glm::vec<4,float,*>", "NV_ELEMENT"],
-    ["glm::vec<2,*,*>", "NV_DEPENDENCY"],
-    ["glm::vec<3,*,*>", "NV_DEPENDENCY"],
-    ["glm::vec<4,*,*>", "NV_DEPENDENCY"],
-    ["glm::qua<*,*>", "NV_DEPENDENCY"],
-    ["glm::tdualquat<*>", "NV_DEPENDENCY"],
-  ];
-  for (const [type, code] of expectations) {
-    const rule = coverage.rules.find((entry) => entry.type === type);
-    const expected = `${coverage.target} GLM ${type} must report ${code} with an XML line`;
-    assert.ok(rule && rule.status !== "accepted" &&
-      rule.diagnostics.some((diagnostic) => diagnostic.code === code && diagnostic.line > 0), expected);
-  }
-  for (const type of ["glm::vec<1,*,*>", ...[1, 2, 3, 4].map((dimension) => `glm::vec<${dimension},bool,*>`)]) {
-    const rule = coverage.rules.find((entry) => entry.type === type);
-    assert.equal(rule?.status, "accepted", `${coverage.target} must accept GLM ${type}`);
+function verifyGlmCoverage(coverage) {
+  assert.equal(coverage.rules.length, 27, `${coverage.target} GLM rule inventory`);
+  for (const rule of coverage.rules) {
+    assert.equal(rule.status, "accepted",
+      `${coverage.target} must accept GLM ${rule.type}${rule.diagnostics[0] ? ": " + rule.diagnostics[0].code : ""}`);
   }
 }
 
@@ -52,8 +35,8 @@ for (const project of projects) {
     const output = { status: result.status, revision: project.revision, sha256, ...result.coverage };
     writeFileSync(join(reports, `${project.id}-${target}.json`), JSON.stringify(output, null, 2) + "\n");
     if (project.id === "glm") {
-      verifyGlmDiagnostics(result.coverage);
-      console.log(`glm ${target} PASS expected diagnostics`);
+      verifyGlmCoverage(result.coverage);
+      console.log(`glm ${target} PASS full coverage`);
     }
   }
 }

@@ -11,9 +11,20 @@ def type_name(value):
     return re.sub(r"\s+>", ">", name)
 
 
-def describe(name, value):
+def describe(name, value, depth=0):
+    visualizer = gdb.default_visualizer(value)
+    if getattr(visualizer, "_natvisor_synthetic", False):
+        summary = visualizer.to_string() or None
+        children = []
+        if depth < 4:
+            for child_name, child in visualizer.children():
+                children.append(describe(child_name, child, depth + 1))
+        return [name, "synthetic", summary] + ([children] if children else [])
     tp = value.type.strip_typedefs()
     if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION, gdb.TYPE_CODE_ARRAY):
+        if depth > 0:
+            nested = gdb.default_visualizer(value)
+            return [name, "aggregate", nested.to_string() if nested is not None else None]
         text = None
     elif tp.code == gdb.TYPE_CODE_BOOL:
         text = "true" if int(value) else "false"
