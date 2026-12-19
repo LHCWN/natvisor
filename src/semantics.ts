@@ -49,6 +49,8 @@ function isScalar(expr: Expression): boolean {
       return isScalar(expr.yes) && isScalar(expr.no);
     case "identifier":
       return ["this", "$i", "nullptr"].includes(expr.name);
+    case "call":
+      return true;
     case "local":
       return true;
     default:
@@ -56,27 +58,13 @@ function isScalar(expr: Expression): boolean {
   }
 }
 
-function conditionRequiresScalar(condition: Expression, expr: Expression): boolean {
-  const same = (operand: Expression) => JSON.stringify(operand) === JSON.stringify(expr);
-  if (same(condition)) return true;
-  if (condition.kind === "unary") return condition.operator === "!" && same(condition.object);
-  if (condition.kind !== "binary") return false;
-  // Both operands of a non-short-circuit operator must be scalars. A true
-  // conjunction also evaluates both operands, unlike a true disjunction.
-  if (condition.operator === "&&") {
-    return conditionRequiresScalar(condition.left, expr) || conditionRequiresScalar(condition.right, expr);
-  }
-  return condition.operator === "||" ? same(condition.left) : same(condition.left) || same(condition.right);
-}
-
-function partMayUseNestedSummary(display: Display, part: DisplayPart, scalar: ReadonlySet<string>): boolean {
+function partMayUseNestedSummary(part: DisplayPart, scalar: ReadonlySet<string>): boolean {
   if (typeof part === "string") return false;
   if (part.format && part.format !== "na" && part.format !== "nd") return false;
   const nested = part.view !== undefined || part.format === "na" || part.format === "nd" ||
     Boolean(part.noAddress) || Boolean(part.noDerived);
   if (nested) return true;
-  return !part.format && !isScalar(part.expression) && !scalar.has(JSON.stringify(part.expression)) &&
-    (!display.condition || !conditionRequiresScalar(display.condition, part.expression));
+  return !part.format && !isScalar(part.expression) && !scalar.has(JSON.stringify(part.expression));
 }
 
 function markScalar(expr: Expression, scalar: Set<string>): void {
@@ -129,36 +117,23 @@ function markCondition(expr: Expression, scalar: Set<string>): void {
 
 function scalarExpressions(rule: Rule): Set<string> {
   const scalar = new Set<string>();
-  const markGuard = (guard: Guard): void => {
-    if (guard.condition) markCondition(guard.condition, scalar);
-  };
-  const markDisplay = (display: Display): void => {
-    markGuard(display);
-  };
   const statements = (entries: readonly CustomStatement[]) => {
     for (const statement of entries) {
       if (statement.kind === "branch") {
-        for (const choice of statement.choices) {
-          markGuard(choice);
-          statements(choice.statements);
-        }
-      } else {
-        markGuard(statement);
-        if (statement.kind === "exec") {
+        for (const choice of statement.choices) statements(choice.statements);
+      } else if (statement.kind === "exec") {
+        markScalar(statement.value, scalar);
+      } else if (statement.kind === "yield") {
+        if (statement.format && ["d", "g", "e", "f", "en"].includes(statement.format)) {
           markScalar(statement.value, scalar);
-        } else if (statement.kind === "yield") {
-          if (statement.format && ["d", "g", "e", "f", "en"].includes(statement.format)) {
-            markScalar(statement.value, scalar);
-          }
-        } else if (statement.kind === "loop") {
-          statements(statement.statements);
         }
+      } else if (statement.kind === "loop") {
+        statements(statement.statements);
       }
     }
   };
   const list = (items: readonly Expansion[] | undefined) => {
     for (const item of items ?? []) {
-      markGuard(item);
       switch (item.kind) {
         case "custom":
           if (item.size) markScalar(item.size, scalar);
@@ -166,17 +141,12 @@ function scalarExpressions(rule: Rule): Set<string> {
           statements(item.statements);
           break;
         case "synthetic":
-          for (const display of item.displays) markDisplay(display);
           list(item.expansion);
           break;
         case "array":
         case "index":
-          for (const entry of item.sizes) {
-            markGuard(entry);
-            markScalar(entry.value, scalar);
-          }
+          for (const entry of item.sizes) markScalar(entry.value, scalar);
           for (const entry of item.values) {
-            markGuard(entry);
             if (item.kind === "array") markScalar(entry.value, scalar);
           }
           break;
@@ -199,8 +169,6 @@ function scalarExpressions(rule: Rule): Set<string> {
       }
     }
   };
-  for (const display of rule.displays) markDisplay(display);
-  for (const display of rule.stringViews) markDisplay(display);
   list(rule.expansion);
   return scalar;
 }
@@ -251,6 +219,7 @@ interface DependencyFact {
   readonly expression: Expression;
   readonly scope: ViewFilter;
   readonly view?: string;
+  readonly conditions: readonly Expression[];
   readonly target?: readonly TypePattern[];
 }
 
@@ -274,6 +243,37 @@ function topLevelTypeParts(type: string): string[] {
   return parts;
 }
 
+function knownBuiltinType(name: string): boolean {
+  const normalized = name.replace(/\b(?:const|volatile)\b/gu, "").replace(/\s+/gu, " ").trim();
+  return /^(?:void|bool|char|signed char|unsigned char|short|short int|unsigned short|unsigned short int|int|signed|signed int|unsigned|unsigned int|long|long int|unsigned long|unsigned long int|long long|long long int|unsigned long long|unsigned long long int|float|double|wchar_t|char16_t|char32_t|size_t|ptrdiff_t)$/u
+    .test(normalized);
+}
+
+function patternTypeName(pattern: TypePattern): string {
+  return pattern.names.map((segment) => segment
+    .replace(/\[\s*\d*\s*\]/gu, "")
+    .replace(/[*&]+\s*$/u, "")
+    .trim()).filter(Boolean).join("::");
+}
+
+function collectPatternNames(pattern: TypePattern, names: Set<string>): void {
+  const name = patternTypeName(pattern);
+  if (name) names.add(name);
+  for (const argument of pattern.arguments) if (argument !== "*") collectPatternNames(argument, names);
+  if (pattern.following) collectPatternNames(pattern.following, names);
+}
+
+function patternNamesDeclared(pattern: TypePattern, declaredNames: ReadonlySet<string>): boolean {
+  const name = patternTypeName(pattern);
+  if (!name || name.includes("$")) return false;
+  const numeric = /^(?:[+-]?\d+|true|false)$/u.test(name);
+  if (!numeric && !knownBuiltinType(name) && !declaredNames.has(name)) return false;
+  for (const argument of pattern.arguments) {
+    if (argument !== "*" && !patternNamesDeclared(argument, declaredNames)) return false;
+  }
+  return !pattern.following || patternNamesDeclared(pattern.following, declaredNames);
+}
+
 function declaredCastType(type: string, declared: readonly TypePattern[]): { pattern: TypePattern; stars: number } | undefined {
   let stars = 0;
   const words: string[] = [];
@@ -291,6 +291,9 @@ function declaredCastType(type: string, declared: readonly TypePattern[]): { pat
     return undefined;
   }
   if (!declared.some((entry) => subset(pattern, entry))) return undefined;
+  const declaredNames = new Set<string>();
+  for (const entry of declared) collectPatternNames(entry, declaredNames);
+  if (!patternNamesDeclared(pattern, declaredNames)) return undefined;
   return { pattern, stars };
 }
 
@@ -330,16 +333,26 @@ function summaryTarget(
 }
 
 function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): DependencyFact[] {
-  const scalar = scalarExpressions(rule);
+  const baseScalar = scalarExpressions(rule);
   const facts: DependencyFact[] = [];
-  const addDisplay = (display: Display, owner: ViewFilter): void => {
+  const withCondition = (conditions: readonly Expression[], guard: Guard): readonly Expression[] =>
+    guard.condition ? [...conditions, guard.condition] : conditions;
+  const scalarFor = (conditions: readonly Expression[]): ReadonlySet<string> => {
+    if (!conditions.length) return baseScalar;
+    const scalar = new Set(baseScalar);
+    for (const condition of conditions) markCondition(condition, scalar);
+    return scalar;
+  };
+  const addDisplay = (display: Display, owner: ViewFilter, inherited: readonly Expression[]): void => {
+    const conditions = withCondition(inherited, display);
+    const scalar = scalarFor(conditions);
     const scope = intersectFilters(owner, display);
     for (const part of display.parts) {
-      if (typeof part === "string" || !partMayUseNestedSummary(display, part, scalar)) continue;
+      if (typeof part === "string" || !partMayUseNestedSummary(part, scalar)) continue;
       const target = summaryTarget(part.expression, rule, declared);
       if (target?.noRule) continue;
       facts.push({
-        feature: "DisplayString", expression: part.expression, scope,
+        feature: "DisplayString", expression: part.expression, scope, conditions,
         ...(part.view !== undefined ? { view: part.view } : {}),
         ...(target?.patterns !== undefined ? { target: target.patterns } : {}),
       });
@@ -348,6 +361,7 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
   const addItem = (
     value: Expression, format: Format | undefined, view: string | undefined,
     noAddress: boolean | undefined, noDerived: boolean | undefined, scope: ViewFilter,
+    conditions: readonly Expression[],
   ): void => {
     const nested = view !== undefined || format === "na" || format === "nd" ||
       Boolean(noAddress) || Boolean(noDerived);
@@ -355,57 +369,58 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
     const target = summaryTarget(value, rule, declared);
     if (target?.noRule) return;
     facts.push({
-      feature: "Item", expression: value, scope,
+      feature: "Item", expression: value, scope, conditions,
       ...(view !== undefined ? { view } : {}),
       ...(target?.patterns !== undefined ? { target: target.patterns } : {}),
     });
   };
-  const visitStatements = (statements: readonly CustomStatement[], owner: ViewFilter): void => {
+  const visitStatements = (
+    statements: readonly CustomStatement[], owner: ViewFilter, inherited: readonly Expression[],
+  ): void => {
     for (const statement of statements) {
       if (statement.kind === "branch") {
         for (const choice of statement.choices) {
-          visitStatements(choice.statements, intersectFilters(owner, choice));
+          visitStatements(choice.statements, intersectFilters(owner, choice), withCondition(inherited, choice));
         }
         continue;
       }
       const scope = intersectFilters(owner, statement);
+      const conditions = withCondition(inherited, statement);
       if (statement.kind === "yield") {
-        if (statement.name) {
-          addDisplay({
-            parts: statement.name,
-            ...(statement.condition ? { condition: statement.condition } : {}),
-          }, scope);
-        }
-        addItem(statement.value, statement.format, statement.view, statement.noAddress, statement.noDerived, scope);
+        if (statement.name) addDisplay({ parts: statement.name }, scope, conditions);
+        addItem(statement.value, statement.format, statement.view, statement.noAddress, statement.noDerived, scope, conditions);
       } else if (statement.kind === "loop") {
-        visitStatements(statement.statements, scope);
+        visitStatements(statement.statements, scope, conditions);
       }
     }
   };
-  const visit = (items: readonly Expansion[] | undefined, owner: ViewFilter): void => {
+  const visit = (items: readonly Expansion[] | undefined, owner: ViewFilter, inherited: readonly Expression[]): void => {
     for (const item of items ?? []) {
+      const conditions = withCondition(inherited, item);
       if (item.kind === "expanded" && !item.raw) {
         const target = summaryTarget(item.value, rule, declared);
         if (target?.noRule) continue;
         facts.push({
           feature: "ExpandedItem", expression: item.value, scope: intersectFilters(owner, item),
+          conditions,
           ...(item.view !== undefined ? { view: item.view } : {}),
           ...(target?.patterns !== undefined ? { target: target.patterns } : {}),
         });
       } else if (item.kind === "synthetic") {
         const scope = intersectFilters(owner, item);
         if (!hasAnyView(scope)) continue;
-        for (const display of reachableDisplays(item.displays)) addDisplay(display, scope);
-        visit(item.expansion, scope);
+        for (const display of reachableDisplays(item.displays)) addDisplay(display, scope, conditions);
+        visit(item.expansion, scope, conditions);
       } else if (item.kind === "item") {
-        addItem(item.value, item.format, item.view, item.noAddress, item.noDerived, intersectFilters(owner, item));
+        addItem(item.value, item.format, item.view, item.noAddress, item.noDerived,
+          intersectFilters(owner, item), conditions);
       } else if (item.kind === "custom") {
-        visitStatements(item.statements, intersectFilters(owner, item));
+        visitStatements(item.statements, intersectFilters(owner, item), conditions);
       }
     }
   };
-  for (const display of reachableDisplays(rule.displays)) addDisplay(display, rule);
-  visit(rule.expansion, rule);
+  for (const display of reachableDisplays(rule.displays)) addDisplay(display, rule, []);
+  visit(rule.expansion, rule, []);
   return facts;
 }
 

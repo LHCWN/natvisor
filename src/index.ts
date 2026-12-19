@@ -77,7 +77,12 @@ function generate(target: Target, input: ParseResult, options: GenerationOptions
     code: "NV_OPTIONS", severity: "error", message, source: "<options>", line: 1, target,
   })));
 
-  const selection = analyzeSelection(rules, target, fitsPython);
+  const selectable = rules.map((rule) => {
+    const recovered = limits.mode === "strict" ? rule.recoverable : [];
+    if (!recovered.length) return rule;
+    return { ...rule, unsupported: [...new Set([...rule.unsupported, ...recovered])] };
+  });
+  const selection = analyzeSelection(selectable, target, fitsPython);
   const { unsupported, validations } = selection;
   diagnostics.push(...selection.diagnostics);
   const unsafeSelection = rules.some((rule) => (rule.pattern === null && rule.type.trim()) || rule.alternatives.includes(null));

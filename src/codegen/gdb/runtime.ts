@@ -137,6 +137,40 @@ def _nested_enum_constant(tp, name):
     return None
 
 
+def _enum_constant_in_type(tp, name, depth=0):
+    if depth >= _MAX_DEPTH:
+        return None
+    try:
+        tp = tp.strip_typedefs().unqualified()
+    except gdb.error:
+        return None
+    if tp.code == gdb.TYPE_CODE_ENUM:
+        try:
+            number = _enum_member(tp, name)
+        except _RenderError:
+            return None
+        return (tp, number) if number is not None else None
+    if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+        return None
+    found = _nested_enum_constant(tp, name)
+    if found is not None:
+        return found
+    for field in tp.fields():
+        if field.is_base_class:
+            found = _enum_constant_in_type(field.type, name, depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _enum_constant_value(value, name):
+    found = _enum_constant_in_type(_type(value), name)
+    if found is None:
+        return None
+    enum_type, number = found
+    return _make(value, enum_type, number)
+
+
 def _enum_members(tp):
     bits, signed, _ = _int_type(tp)
     for member in tp.fields():
@@ -182,7 +216,16 @@ def _pointer_type(tp):
 
 
 def _member_type(tp, name, depth=0):
-    if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) or depth >= _MAX_DEPTH:
+    try:
+        tp = tp.strip_typedefs().unqualified()
+    except gdb.error:
+        raise _RenderError("expected an aggregate type for member " + name)
+    if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+        found = _enum_constant_in_type(tp, name)
+        if found is not None:
+            return found[0]
+        raise _RenderError("expected an aggregate type for member " + name)
+    if depth >= _MAX_DEPTH:
         raise _RenderError("expected an aggregate type for member " + name)
     fields = tp.fields()
     for field in fields:
@@ -194,6 +237,9 @@ def _member_type(tp, name, depth=0):
                 return _member_type(field.type.strip_typedefs(), name, depth + 1)
             except _RenderError:
                 continue
+    found = _enum_constant_in_type(tp, name)
+    if found is not None:
+        return found[0]
     raise _RenderError("unknown member " + name)
 
 
@@ -551,7 +597,13 @@ def _format_child(context, value, specification):
 def _member(value, name):
     if _kind(value) == "pointer":
         raise _RenderError("member access on a pointer requires ->")
-    return _checked(value[name])
+    try:
+        return _checked(value[name])
+    except gdb.error:
+        constant = _enum_constant_value(value, name)
+        if constant is None:
+            raise _RenderError("unknown member " + name)
+        return constant
 
 
 def _deref(value):
@@ -559,6 +611,140 @@ def _deref(value):
         raise _RenderError("cannot dereference null")
     _type_size(_pointee(_type(value)))
     return _checked(value.dereference())
+
+
+def _object_address(value):
+    return int(_address_of(value))
+
+
+def _declarative_read_bytes(address, length):
+    try:
+        return gdb.selected_inferior().read_memory(address, length).tobytes()
+    except gdb.error as error:
+        raise _RenderError(str(error))
+
+
+def _llvm_typed_value_name(implementation, target):
+    try:
+        value_names = _member(implementation, "ValueNames")
+        buckets = _member(value_names, "Buckets")
+        count = _integer(_member(value_names, "NumBuckets"))
+        try:
+            used = _member(value_names, "Used")
+        except _EXPECTED:
+            used = None
+    except _EXPECTED:
+        return None
+    if not count or _kind(buckets) != "pointer" or _address(buckets) == 0:
+        return None
+    has_used = used is not None and _kind(used) == "pointer" and _address(used) != 0
+    for index in range(count):
+        if has_used:
+            word = _integer(_index(used, index // 32))
+            if not (word >> (index % 32)) & 1:
+                continue
+        try:
+            pair = _index(buckets, index)
+            key = _member(pair, "first")
+            if _kind(key) != "pointer" or _address(key) != target:
+                continue
+            entry_pointer = _member(pair, "second")
+        except _EXPECTED:
+            continue
+        if _kind(entry_pointer) != "pointer" or _address(entry_pointer) == 0:
+            return ""
+        try:
+            entry = _deref(entry_pointer)
+            length = _integer(_member(entry, "keyLength"))
+            data_address = _address(entry_pointer) + _type_size(_type(entry))
+        except _EXPECTED:
+            return None
+        if length <= 0:
+            return ""
+        if length > _MAX_STRING_BYTES:
+            raise _RenderError("value name exceeds maxStringBytes")
+        try:
+            return _declarative_read_bytes(data_address, length).decode("utf-8", errors="replace")
+        except _EXPECTED:
+            return None
+    return None
+
+
+def _llvm_scan_value_name(context, implementation, target):
+    width = _type_size(_named_type(context, "void *"))
+    try:
+        window = _declarative_read_bytes(implementation, 4096)
+    except _EXPECTED:
+        return None
+    header = 2 * width + 8
+    for offset in range(0, len(window) - header + 1, width):
+        buckets = int.from_bytes(window[offset:offset + width], "little")
+        used = int.from_bytes(window[offset + width:offset + 2 * width], "little")
+        entries = int.from_bytes(window[offset + 2 * width:offset + 2 * width + 4], "little")
+        count = int.from_bytes(window[offset + 2 * width + 4:offset + 2 * width + 8], "little")
+        if not buckets or not used or not entries or not count:
+            continue
+        if entries > count or count & (count - 1) or count > 65536:
+            continue
+        words = (count + 31) // 32
+        try:
+            used_bytes = _declarative_read_bytes(used, words * 4)
+        except _EXPECTED:
+            continue
+        bits = sum(bin(int.from_bytes(used_bytes[i * 4:i * 4 + 4], "little")).count("1") for i in range(words))
+        if bits != entries:
+            continue
+        for index in range(count):
+            word = int.from_bytes(used_bytes[(index // 32) * 4:(index // 32) * 4 + 4], "little")
+            if not (word >> (index % 32)) & 1:
+                continue
+            try:
+                pair = _declarative_read_bytes(buckets + index * 2 * width, 2 * width)
+            except _EXPECTED:
+                break
+            if int.from_bytes(pair[0:width], "little") != target:
+                continue
+            entry_address = int.from_bytes(pair[width:2 * width], "little")
+            if not entry_address:
+                return ""
+            try:
+                length = int.from_bytes(_declarative_read_bytes(entry_address, width), "little")
+            except _EXPECTED:
+                continue
+            if length <= 0:
+                return ""
+            if length > _MAX_STRING_BYTES:
+                raise _RenderError("value name exceeds maxStringBytes")
+            try:
+                data = _declarative_read_bytes(entry_address + 2 * width, length)
+            except _EXPECTED:
+                continue
+            return data.decode("utf-8", errors="replace")
+    return None
+
+
+def _llvm_value_name(context, receiver):
+    value = context if receiver is None else receiver
+    if _kind(value) == "pointer":
+        value = _deref(value)
+    try:
+        if not _truth(_member(value, "HasName")):
+            return ""
+        value_type = _deref(_member(value, "VTy"))
+        llvm_context = _member(value_type, "Context")
+        impl_pointer = _member(llvm_context, "pImpl")
+        impl_address = _address(impl_pointer)
+    except _EXPECTED:
+        raise _RenderError("getName() requires an LLVM Value layout")
+    target = _object_address(value)
+    try:
+        name = _llvm_typed_value_name(_deref(impl_pointer), target)
+        if name is not None:
+            return name
+    except _EXPECTED:
+        pass
+    name = _llvm_scan_value_name(context, impl_address, target)
+    return name if name is not None else ""
 
 
 def _offset(value, count):

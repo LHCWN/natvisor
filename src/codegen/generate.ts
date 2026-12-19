@@ -4,7 +4,7 @@ import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
 import { Python, literal } from "./python.js";
 import { collections } from "./collections.js";
-import { scalars } from "./scalars.js";
+import { declarativeCalls, scalars } from "./scalars.js";
 import { gdbImports, gdbRegistration, gdbValues } from "./gdb/runtime.js";
 import { lldbImports, lldbRegistration, lldbValues } from "./lldb/runtime.js";
 
@@ -31,6 +31,15 @@ function lower(expr: Expression, value: string, owner: string): string {
     case "index": return `_index(${lower(expr.object, value, owner)}, _integer(${lower(expr.index, value, owner)}))`;
     case "cast": return `_cast(${owner}, ${literal(expr.type)}, ${lower(expr.object, value, owner)})`;
     case "sizeof": return `_sizeof(${owner}, ${literal(expr.type)})`;
+    case "call": {
+      const receiver = expr.receiver
+        ? expr.receiver.kind === "identifier" && expr.receiver.name === "this"
+          ? value
+          : lower(expr.receiver, value, owner)
+        : "None";
+      const args = expr.arguments.map((argument) => lower(argument, value, owner));
+      return `_declarative_call(${[value, literal(expr.name), receiver, ...args].join(", ")})`;
+    }
     case "unary": {
       const reinterpreted = localReinterpretation(expr);
       if (reinterpreted) {
@@ -84,6 +93,7 @@ function expressionType(expr: Expression, layout: string, owner: string): string
     case "index": return "_indexed_type(" + nested(expr.object) + ", " + nested(expr.index) + ")";
     case "cast": return "_cast_type(" + owner + ", " + literal(expr.type) + ", " + nested(expr.object) + ")";
     case "sizeof": return "_sizeof_type(" + owner + ", " + literal(expr.type) + ")";
+    case "call": return "_string_literal_type(" + owner + ")";
     case "unary": {
       const reinterpreted = localReinterpretation(expr);
       if (reinterpreted) {
@@ -576,6 +586,14 @@ function hash(text: string): string {
   return result.toString(16).padStart(16, "0");
 }
 
+function hasCallExpression(value: unknown): boolean {
+  if (value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some(hasCallExpression);
+  const record = value as Record<string, unknown>;
+  if (record.kind === "call") return true;
+  return Object.values(record).some(hasCallExpression);
+}
+
 export function emit(
   target: Target, rules: readonly Rule[], sources: readonly string[],
   options: Required<GenerationOptions>, validations: ReadonlySet<string>,
@@ -596,6 +614,7 @@ export function emit(
     out.line("_STRING_VIEW = " + (options.stringView ? "True" : "False"));
     out.line();
     out.source(scalars);
+    if (rules.some(hasCallExpression)) out.source(declarativeCalls);
     out.source(gdb ? gdbValues : lldbValues);
     out.source(collections);
     rules.forEach((rule, index) => {

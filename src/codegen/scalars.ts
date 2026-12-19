@@ -785,3 +785,34 @@ def _format_number(number, bits, specification):
         raise _RenderError("unsupported numeric format")
     return format(unsigned, digits[specification])
 `;
+
+export const declarativeCalls = String.raw`
+_LLVM_OPCODE_NAMES = {
+    1: "ret", 2: "br", 3: "br", 4: "switch", 5: "indirectbr", 6: "invoke",
+    7: "resume", 8: "unreachable", 9: "cleanupret", 10: "catchret", 11: "catchswitch", 12: "callbr",
+    13: "fneg", 14: "add", 15: "fadd", 16: "sub", 17: "fsub", 18: "mul",
+    19: "fmul", 20: "udiv", 21: "sdiv", 22: "fdiv", 23: "urem", 24: "srem",
+    25: "frem", 26: "shl", 27: "lshr", 28: "ashr", 29: "and", 30: "or", 31: "xor",
+    32: "alloca", 33: "load", 34: "store", 35: "getelementptr", 36: "fence", 37: "cmpxchg",
+    38: "atomicrmw", 39: "trunc", 40: "zext", 41: "sext", 42: "fptoui", 43: "fptosi",
+    44: "uitofp", 45: "sitofp", 46: "fptrunc", 47: "fpext", 48: "ptrtoint", 49: "ptrtoaddr",
+    50: "inttoptr", 51: "bitcast", 52: "addrspacecast", 53: "cleanuppad", 54: "catchpad", 55: "icmp",
+    56: "fcmp", 57: "phi", 58: "call", 59: "select", 62: "va_arg", 63: "extractelement",
+    64: "insertelement", 65: "shufflevector", 66: "extractvalue", 67: "insertvalue", 68: "landingpad", 69: "freeze",
+    70: "bitinsert", 71: "bitextract",
+}
+
+
+def _declarative_call(context, name, receiver, *arguments):
+    if name == "getOpcodeName":
+        opcode = _integer(arguments[0])
+        label = _LLVM_OPCODE_NAMES.get(opcode)
+        if label is None:
+            raise _RenderError("unknown LLVM instruction opcode " + str(opcode))
+        return label
+    if name == "getName":
+        return _llvm_value_name(context, receiver)
+    raise _RenderError("unsupported declarative call " + name)
+
+
+`;

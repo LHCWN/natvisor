@@ -338,4 +338,12 @@
     <Expand/>
   </Type>
   <Type Name="TextPriority" Priority="Low"><DisplayString>text fallback</DisplayString><Expand/></Type>
+  <Type Name="DeclarativeLLVM::Value">
+    <DisplayString>{this-&gt;getName()}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="DeclarativeLLVM::Instruction">
+    <DisplayString>{getOpcodeName(SubclassID - InstructionVal)}</DisplayString>
+    <Expand/>
+  </Type>
 </AutoVisualizer>

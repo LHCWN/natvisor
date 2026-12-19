@@ -26,27 +26,24 @@ No GLM rule remains unsupported or excluded in the pinned corpus. Other real-sou
 
 ## LLVM corpus
 
-The pinned LLVM Natvis (`d9e90fd83ac2`) translates 17 of 34 rules per backend (50.0%) in partial mode. Remaining diagnostics are `NV_DEPENDENCY` (13) and `NV_UNSUPPORTED_CALL` (4). Accepted rules include `SmallVectorImpl`, `ArrayRef`, `SmallString`, `StringView`, `StringRef`, `PunnedPointer`, both `PointerIntPair` specializations, `PointerUnionMembers`, `iplist`, `DenseMap`, the big-endian packed helper, `Type`, `SDNode`, `IntegerType`, `ilist_node`, and `Use`.
+The pinned LLVM Natvis (`d9e90fd83ac2`) translates 34 of 34 rules per backend (100%) in partial mode with no translation diagnostics. `getName()` and `this->getName()` translate as declarative call nodes and read the LLVM `ValueName` map through debugger type and memory metadata; `getOpcodeName(...)` uses a bounded declarative opcode-name table. No inferior calls are emitted.
 
 Implemented:
 
 1. **Type names and casts.** Casts and `sizeof` resolve qualified, `const`, class-relative typedef, and template alias names through debugger metadata. Pointer/array decay and integer/pointer casts are supported.
 2. **Template parameters and enum constants.** `$Tn` works as a type, enum scope, and non-type expression. Nested enum and class-scoped enumerator lookup searches nested enum types, and string literals substitute `$Tn` labels at runtime.
 3. **Item and display formats.** Combined modifiers (`nand`, `nasb`), view+format combinations, bare numeric array lengths, and Item string, enum, array, view, `na`, and `nd` forms are parsed and lowered.
-4. **Dependency cleanup.** Expressions proven scalar by explicit size contexts are no longer treated as possible nested summaries, which accepts `DenseMap`. Other unformatted substitutions remain conservatively excluded when they may reach an excluded rule.
-5. **Runtime verification.** The live LLVM fixture exercises `SmallVector`, `SmallString`, `PointerIntPair`, `ArrayRef`, and `StringRef` in GDB and LLDB in ordinary and `StringView` modes. It also constructs `llvm::Expected`; runtime formatting for `Expected` and `PointerUnionMembers` remains blocked by layout mismatches in the pinned Natvis (`TStorage.buffer`/`ErrorStorage.buffer` and `Val.Value.Data` do not match the pinned headers).
-
-Remaining work: the four rules that call member functions (`llvm::Value`, `User`, `Instruction`, and `GlobalValue`) stay unsupported because Natvis expression calls and inferior calls remain outside MVP generated code. Their exclusion causes `NV_DEPENDENCY` on rules with unformatted substitutions that could reach them (`APInt`, `IntrusiveRefCntPtr`, `SmallPtrSet`, `StringMap`, `StringMapEntry`, `Triple`, `Expected`, the little-endian packed helper, `ConstantSDNode`, `ConstantInt`, `LLVMContext`, `Module`, and `Pass`). Record the pinned layout mismatches separately rather than inferring or executing inferior calls.
+4. **Dependency cleanup.** Per-site dependency facts, condition-scoped scalar proofs, view filtering, and sound cast-target facts no longer exclude unrelated rules. Unknown and undeclared aliases remain conservative.
+5. **Declarative calls.** `getName()` and `getOpcodeName(...)` parse as declarative calls without debuggee evaluation. `getOpcodeName` is resolved from a static opcode table; `getName()` reads the LLVM value-name map through debugger metadata without inferior calls. Both are exercised by the GDB and LLDB fixtures.
+6. **Runtime verification.** The live LLVM fixture exercises `SmallVector`, `SmallString`, `PointerIntPair`, `ArrayRef`, and `StringRef` in GDB and LLDB in ordinary and `StringView` modes. It also constructs `llvm::Expected`; runtime formatting for `Expected` and `PointerUnionMembers` remains blocked by layout mismatches in the pinned Natvis (`TStorage.buffer`/`ErrorStorage.buffer` and `Val.Value.Data` do not match the pinned headers).
 
 ## Clang corpus
 
-The pinned Clang Natvis at the same revision translates 13 of 96 rules per backend (13.5%) in partial mode. Current diagnostics are `NV_DEPENDENCY` (82) and `NV_DISPLAY` (1). Qualified, `const`, class-relative, typedef, and template cast types, nested enum/bitfield/member expressions, string literals, combined format modifiers, view+format forms, and Item formats now parse. The remaining parse failure is the unterminated DisplayString expression in `clang::ParsedTemplateArgument` (line 618). That excluded rule causes conservative `NV_DEPENDENCY` reports on rules whose unformatted nested substitutions may reach it.
+The pinned Clang Natvis at the same revision translates 96 of 96 rules per backend (100%) in partial mode. A trailing missing `}` in the `clang::ParsedTemplateArgument` DisplayString is recovered by closing the parsed expression at the end of the text and recording one `NV_DISPLAY` warning; strict mode still rejects malformed input and the parser only recovers when the expression itself parses. Qualified, `const`, class-relative, typedef, and template cast types, nested enum/bitfield/member expressions, string literals, combined format modifiers, view+format forms, and Item formats are supported.
 
 Plan:
 
-1. **Malformed source rule.** Keep the explicit diagnostic for the unterminated DisplayString and record it as a source error rather than guessing a repair.
-2. **Dependency reachability.** Refine or verify nested dependency analysis for `clang::Type` dispatch views and declaration families using explicit type and format facts, so unrelated rules are not all conservatively excluded by one malformed rule.
-3. **Object fixture.** Add a Clang object fixture with `clang::Type` and declaration instances (or representative layout fixtures) and verify selected views in GDB and LLDB; until then the corpus report remains translation-only.
+1. **Object fixture.** Add a Clang object fixture with `clang::Type` and declaration instances (or representative layout fixtures) and verify selected views in GDB and LLDB; until then the corpus report remains translation-only.
 
 Exit criterion: the pinned Clang Natvis reaches a measured accepted-rule total with explicit diagnostics for every remaining exclusion, and the fixture verifies representative type and declaration views in both debuggers.
 

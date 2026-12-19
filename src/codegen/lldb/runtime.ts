@@ -128,7 +128,7 @@ def _enum_member(tp, name):
 def _all_enum_types(context):
     if _ENUM_TYPES[0] is not None:
         return _ENUM_TYPES[0]
-    target = context.GetTarget()
+    target = context.GetTarget() if hasattr(context, "GetTarget") else context
     result = []
     for module_index in range(target.GetNumModules()):
         types = target.GetModuleAtIndex(module_index).GetTypes(lldb.eTypeClassEnumeration)
@@ -153,6 +153,36 @@ def _nested_enum_constant(context, scope_type, name):
         if number is not None:
             matches.append((candidate, number))
     return matches[0] if len(matches) == 1 else None
+
+
+def _enum_constant_in_type(context, tp, name, depth=0):
+    if depth >= _MAX_DEPTH or not tp.IsValid():
+        return None
+    tp = tp.GetCanonicalType().GetUnqualifiedType()
+    if _is_enum(tp):
+        try:
+            number = _enum_member(tp, name)
+        except _RenderError:
+            return None
+        return (tp, number) if number is not None else None
+    if not (tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion)):
+        return None
+    found = _nested_enum_constant(context, tp, name)
+    if found is not None:
+        return found
+    for index in range(tp.GetNumberOfDirectBaseClasses()):
+        found = _enum_constant_in_type(context, tp.GetDirectBaseClassAtIndex(index).GetType(), name, depth + 1)
+        if found is not None:
+            return found
+    return None
+
+
+def _enum_constant_value(value, name):
+    found = _enum_constant_in_type(value, _type(value), name)
+    if found is None:
+        return None
+    enum_type, number = found
+    return _make(value, enum_type, number, name)
 
 
 def _lookup_enum_constant(context, scope, name):
@@ -231,6 +261,9 @@ def _member_type(tp, name, depth=0):
             return _member_type(parent.GetType().GetCanonicalType(), name, depth + 1)
         except _RenderError:
             continue
+    found = _enum_constant_in_type(lldb.debugger.GetSelectedTarget(), tp, name)
+    if found is not None:
+        return found[0]
     raise _RenderError("unknown member " + name)
 
 
@@ -642,7 +675,158 @@ def _format_child(context, value, specification):
 def _member(value, name):
     if _kind(value) == "pointer":
         raise _RenderError("member access on a pointer requires ->")
-    return _raw(value.GetChildMemberWithName(name, lldb.eNoDynamicValues))
+    child = value.GetChildMemberWithName(name, lldb.eNoDynamicValues)
+    if child.IsValid():
+        return _raw(child)
+    constant = _enum_constant_value(value, name)
+    if constant is None:
+        raise _RenderError("unknown member " + name)
+    return constant
+
+
+def _object_address(value):
+    return _address(_address_of(value))
+
+
+def _declarative_read_bytes(context, address, length):
+    target = context.GetTarget()
+    process = target.GetProcess()
+    error = lldb.SBError()
+    if process.IsValid():
+        data = process.ReadMemory(address, length, error)
+        if error.Success() and data is not None:
+            return bytes(data)
+    resolved = target.ResolveFileAddress(address)
+    if resolved.IsValid():
+        error = lldb.SBError()
+        data = target.ReadMemory(resolved, length, error)
+        if error.Success() and data is not None:
+            return bytes(data)
+    raise _RenderError(error.GetCString() or "cannot read value name")
+
+
+def _llvm_typed_value_name(context, implementation, target):
+    try:
+        value_names = _member(implementation, "ValueNames")
+        buckets = _member(value_names, "Buckets")
+        count = _integer(_member(value_names, "NumBuckets"))
+        try:
+            used = _member(value_names, "Used")
+        except _EXPECTED:
+            used = None
+    except _EXPECTED:
+        return None
+    if not count or _kind(buckets) != "pointer" or _address(buckets) == 0:
+        return None
+    has_used = used is not None and _kind(used) == "pointer" and _address(used) != 0
+    for index in range(count):
+        if has_used:
+            word = _integer(_index(used, index // 32))
+            if not (word >> (index % 32)) & 1:
+                continue
+        try:
+            pair = _index(buckets, index)
+            key = _member(pair, "first")
+            if _kind(key) != "pointer" or _address(key) != target:
+                continue
+            entry_pointer = _member(pair, "second")
+        except _EXPECTED:
+            continue
+        entry_address = _address(entry_pointer) if _kind(entry_pointer) == "pointer" else 0
+        if not entry_address:
+            return ""
+        try:
+            entry = _at_address(entry_pointer, entry_address, _pointee(_type(entry_pointer)))
+            length = _integer(_member(entry, "keyLength"))
+            data_address = entry_address + _type_size(_type(entry))
+        except _EXPECTED:
+            return None
+        if length <= 0:
+            return ""
+        if length > _MAX_STRING_BYTES:
+            raise _RenderError("value name exceeds maxStringBytes")
+        try:
+            return _declarative_read_bytes(context, data_address, length).decode("utf-8", errors="replace")
+        except _EXPECTED:
+            return None
+    return None
+
+
+def _llvm_scan_value_name(context, implementation, target):
+    width = _type_size(_named_type(context, "void *"))
+    try:
+        window = _declarative_read_bytes(context, implementation, 4096)
+    except _EXPECTED:
+        return None
+    header = 2 * width + 8
+    for offset in range(0, len(window) - header + 1, width):
+        buckets = int.from_bytes(window[offset:offset + width], "little")
+        used = int.from_bytes(window[offset + width:offset + 2 * width], "little")
+        entries = int.from_bytes(window[offset + 2 * width:offset + 2 * width + 4], "little")
+        count = int.from_bytes(window[offset + 2 * width + 4:offset + 2 * width + 8], "little")
+        if not buckets or not used or not entries or not count:
+            continue
+        if entries > count or count & (count - 1) or count > 65536:
+            continue
+        words = (count + 31) // 32
+        try:
+            used_bytes = _declarative_read_bytes(context, used, words * 4)
+        except _EXPECTED:
+            continue
+        bits = sum(bin(int.from_bytes(used_bytes[i * 4:i * 4 + 4], "little")).count("1") for i in range(words))
+        if bits != entries:
+            continue
+        for index in range(count):
+            word = int.from_bytes(used_bytes[(index // 32) * 4:(index // 32) * 4 + 4], "little")
+            if not (word >> (index % 32)) & 1:
+                continue
+            try:
+                pair = _declarative_read_bytes(context, buckets + index * 2 * width, 2 * width)
+            except _EXPECTED:
+                break
+            if int.from_bytes(pair[0:width], "little") != target:
+                continue
+            entry_address = int.from_bytes(pair[width:2 * width], "little")
+            if not entry_address:
+                return ""
+            try:
+                length = int.from_bytes(_declarative_read_bytes(context, entry_address, width), "little")
+            except _EXPECTED:
+                continue
+            if length <= 0:
+                return ""
+            if length > _MAX_STRING_BYTES:
+                raise _RenderError("value name exceeds maxStringBytes")
+            try:
+                data = _declarative_read_bytes(context, entry_address + 2 * width, length)
+            except _EXPECTED:
+                continue
+            return data.decode("utf-8", errors="replace")
+    return None
+
+
+def _llvm_value_name(context, receiver):
+    value = context if receiver is None else receiver
+    if _kind(value) == "pointer":
+        value = _deref(value)
+    try:
+        if not _truth(_member(value, "HasName")):
+            return ""
+        value_type = _deref(_member(value, "VTy"))
+        llvm_context = _member(value_type, "Context")
+        impl_pointer = _member(llvm_context, "pImpl")
+        impl_address = _address(impl_pointer)
+    except _EXPECTED:
+        raise _RenderError("getName() requires an LLVM Value layout")
+    target = _object_address(value)
+    try:
+        name = _llvm_typed_value_name(context, _deref(impl_pointer), target)
+        if name is not None:
+            return name
+    except _EXPECTED:
+        pass
+    name = _llvm_scan_value_name(context, impl_address, target)
+    return name if name is not None else ""
 
 
 def _at_address(value, address, tp):

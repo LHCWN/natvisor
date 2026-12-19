@@ -6,13 +6,13 @@ The release was tested in x86-64 WSL 2. The debuggers loaded generated Python wi
 | --- | --- |
 | Clean npm install, TypeScript build, and declarations | PASS |
 | Isolated TypeScript consumer installed from `natvisor-0.3.0.tgz` | PASS |
-| Unit and golden tests | 237 PASS. V8 measured 98.06% of core lines and 90.10% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
-| ELF/DWARF 4 with GCC 13.3.0 | 88 PASS in GDB and 90 PASS in LLDB, including Synthetic children, floating-point expressions and local bit reinterpretation, formatting errors, type/template/enum expression probes, and the freestanding i386 C fixture |
-| ELF/DWARF 4 with Clang 18.1.3 | 88 PASS in GDB and 90 PASS in LLDB |
-| Named `debug` view with GCC and `StringView` enabled | 88 PASS in GDB and 90 PASS in LLDB, including nested view selection and summary priority |
+| Unit and golden tests | 241 PASS. V8 measured 98.29% of core lines and 90.39% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
+| ELF/DWARF 4 with GCC 13.3.0 | 90 PASS in GDB and 92 PASS in LLDB, including Synthetic children, floating-point expressions and local bit reinterpretation, formatting errors, type/template/enum expression probes, declarative member calls, and the freestanding i386 C fixture |
+| ELF/DWARF 4 with Clang 18.1.3 | 90 PASS in GDB and 92 PASS in LLDB |
+| Named `debug` view with GCC and `StringView` enabled | 90 PASS in GDB and 92 PASS in LLDB, including nested view selection and summary priority |
 | An array of 100,000 elements | Summary plus the first ten children required exactly ten indexed reads per backend. LLDB reported the full count and the probe requested the tenth child first. |
 | Formatter registration and reload | PASS in both debuggers. GDB matched C structs and unions and retained one registration on reload. LLDB exposed summaries and children from both bundles after importing two files with the same basename. |
-| Live inferior under WSL | 90 PASS in GDB and 92 PASS in LLDB after process tracing was enabled. Both verified refreshed values at the second stop. LLDB 21 and 24 both passed the 92-scenario profile. The earlier managed session blocked inferior launch. |
+| Live inferior under WSL | 92 PASS in GDB and 94 PASS in LLDB after process tracing was enabled. Both verified refreshed values at the second stop. LLDB 21 and 24 also passed the live profile. The earlier managed session blocked inferior launch. |
 
 ## Real-project corpus
 
@@ -20,8 +20,8 @@ Translation totals count source rules accepted in `partial` mode per backend. An
 
 | Input | Translation and import | Objects exercised |
 | --- | --- | --- |
-| LLVM at `d9e90fd83ac2` | 17 of 34 original rules accepted per backend. Diagnostics: 13 `NV_DEPENDENCY` and 4 `NV_UNSUPPORTED_CALL`. | The original LLVM Natvis was loaded in GDB and LLDB. The live fixture verified `llvm::ArrayRef<int>`, `llvm::StringRef` with an embedded NUL, `llvm::SmallVector`, `llvm::SmallString`, and `llvm::PointerIntPair` in ordinary and `StringView` modes. `Expected` and `PointerUnionMembers` translation succeeds but their original Natvis field paths do not match the pinned headers. |
-| Clang at the same LLVM revision | 14 of 96 original rules accepted per backend. Diagnostics: 82 `NV_DEPENDENCY` and one `NV_DISPLAY` for the malformed `clang::ParsedTemplateArgument` DisplayString. | Translation only. A Clang object fixture has not been run. |
+| LLVM at `d9e90fd83ac2` | 34 of 34 original rules accepted per backend. No translation diagnostics. `getName()` reads the LLVM value-name layout through debugger metadata with a bounded memory-scan fallback and `getOpcodeName(...)` uses a bounded declarative opcode table; no inferior calls are emitted. | The original LLVM Natvis was loaded in GDB and LLDB. The live fixture verified `llvm::ArrayRef<int>`, `llvm::StringRef` with an embedded NUL, `llvm::SmallVector`, `llvm::SmallString`, and `llvm::PointerIntPair` in ordinary and `StringView` modes. A local LLVM IR probe also verified declarative `getName()` and `getOpcodeName(...)` on live `llvm::Function`, `Argument`, value, and instruction objects. `Expected` and `PointerUnionMembers` translation succeeds but their original Natvis field paths do not match the pinned headers. |
+| Clang at the same LLVM revision | 96 of 96 original rules accepted per backend. Diagnostics: one `NV_DISPLAY` recovery warning for the malformed `clang::ParsedTemplateArgument` DisplayString; strict mode still rejects it. | Translation only. A Clang object fixture has not been run. |
 | Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 81 of 242 rules accepted per backend. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
 | Pinned Microsoft STL release `vs-2022-17.14` | BLOCKED. The checkout was unavailable in this session. | Vector, array, and optional scenarios are planned. |
 | GLM at `6f14f4792a0c` | 27 of 27 original rules accepted per backend. | Formatted scalar and Boolean vectors, zero and nonzero float `vec2` length expansions, float `vec3` color `Synthetic` child, double `vec2` length, `glm::quat`, and matrix row and column order passed in GDB and LLDB. The corpus check requires all 27 rules accepted per backend. |

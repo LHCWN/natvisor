@@ -131,6 +131,8 @@ export function expectations(windows, view = "", stringView = false) {
     ], { lookup: syntheticChild("[color]", "hex=304") }),
     scenario("stuck", "bounded", [], { error: "CustomListItems traversal budget exhausted" }),
     scenario("limited", "partial list", [child("initial", 11)], { error: "CustomListItems traversal budget exhausted" }),
+    scenario("declarative_value", '"hello"'),
+    scenario("declarative_instruction", '"ret"'),
   ];
 }
 

@@ -76,7 +76,11 @@ export type Expression =
   | { readonly kind: "binary"; readonly operator: string; readonly left: Expression; readonly right: Expression }
   | { readonly kind: "conditional"; readonly condition: Expression; readonly yes: Expression; readonly no: Expression }
   | { readonly kind: "cast"; readonly type: string; readonly object: Expression }
-  | { readonly kind: "sizeof"; readonly type: string };
+  | { readonly kind: "sizeof"; readonly type: string }
+  | {
+      readonly kind: "call"; readonly name: string; readonly receiver: Expression | null;
+      readonly arguments: readonly Expression[];
+    };
 
 export type Format =
   | "x" | "X" | "xb" | "Xb" | "o" | "b" | "bb" | "d" | "g" | "e" | "f" | "en"
@@ -181,6 +185,7 @@ export interface Rule extends Location, ViewFilter {
   readonly diagnostics: readonly Diagnostic[];
   readonly constructs: readonly string[];
   readonly unsupported: readonly string[];
+  readonly recoverable: readonly string[];
 }
 
 declare const documentBrand: unique symbol;

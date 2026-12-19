@@ -390,15 +390,30 @@ export function parseExpression(
         expect("]");
         expression = { kind: "index", object: expression, index };
       } else if (take("(")) {
+        const member = expression.kind === "member" && expression.indirect ? expression : undefined;
         const name = expression.kind === "identifier" ? expression.name
-          : expression.kind === "member" && expression.indirect && expression.object.kind === "identifier" &&
-            expression.object.name === "this" ? expression.name : undefined;
+          : member?.object.kind === "identifier" && member.object.name === "this" ? member.name : undefined;
         const binding = name === undefined ? undefined : resolveIntrinsic?.(name);
+        const callName = expression.kind === "identifier" ? expression.name : member?.name;
         if (binding) {
           if (!take(")")) {
             throw new InputError("NV_UNSUPPORTED_CALL", "Expected a declared zero-argument intrinsic in " + JSON.stringify(text));
           }
           expression = { kind: "intrinsic", binding };
+        } else if (callName === "getName" || callName === "getOpcodeName") {
+          const receiver = member ? member.object : null;
+          const args: Expression[] = [];
+          if (!take(")")) {
+            do {
+              args.push(parse(0));
+            } while (take(","));
+            expect(")");
+          }
+          if ((callName === "getName" && args.length !== 0) ||
+              (callName === "getOpcodeName" && args.length !== 1)) {
+            throw new InputError("NV_UNSUPPORTED_CALL", `Unsupported declarative call in ${JSON.stringify(text)}`);
+          }
+          expression = { kind: "call", name: callName, receiver, arguments: args };
         } else if (expression.kind === "identifier" && /^[A-Z][A-Za-z_0-9]*$/u.test(expression.name)) {
           const object = parse(0);
           expect(")");
@@ -480,6 +495,7 @@ export function parseExpression(
 
 export function parseDisplay(
   text: string, resolveIntrinsic?: ResolveIntrinsic, locals?: ReadonlyMap<string, number>,
+  recover?: (code: string, message: string) => void,
 ): DisplayPart[] {
   const parts: DisplayPart[] = [];
   let literal = "";
@@ -504,7 +520,18 @@ export function parseDisplay(
           break;
         }
       }
-      if (end >= text.length) throw new InputError("NV_DISPLAY", "Unterminated DisplayString expression");
+      if (end >= text.length) {
+        if (!recover) throw new InputError("NV_DISPLAY", "Unterminated DisplayString expression");
+        let part: FormattedExpression;
+        try {
+          part = parseExpression(text.slice(offset + 1), false, resolveIntrinsic, locals);
+        } catch {
+          throw new InputError("NV_DISPLAY", "Unterminated DisplayString expression");
+        }
+        recover("NV_DISPLAY", "Recovered missing closing brace in DisplayString expression");
+        parts.push(part);
+        break;
+      }
       const part = parseExpression(text.slice(offset + 1, end), false, resolveIntrinsic, locals);
       parts.push(part);
       offset = end;

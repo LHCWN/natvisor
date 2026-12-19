@@ -1,3 +1,5 @@
+#include <cstddef>
+
 #ifdef _MSC_VER
 #define NOINLINE __declspec(noinline)
 #else
@@ -160,6 +162,46 @@ struct ReachableDisplays { int n; char text[3]; };
 ReachableDisplays reachable_displays{23, "hi"};
 struct TextPriority { char text[3]; };
 TextPriority text_priority{"hi"};
+
+namespace DeclarativeLLVM {
+struct Value;
+struct LLVMContextImpl;
+struct LLVMContext { LLVMContextImpl *pImpl; };
+struct Type { LLVMContext &Context; int ID; };
+struct StringMapEntry { std::size_t keyLength; Value *second; };
+struct DenseMapPair { const Value *first; StringMapEntry *second; };
+struct DenseMap { DenseMapPair *Buckets; unsigned *Used; unsigned NumEntries; unsigned NumBuckets; };
+struct LLVMContextImpl { DenseMap ValueNames; };
+struct Value {
+    enum ValueTy { UndefValueVal = 0, InstructionVal = 1 };
+    unsigned SubclassID;
+    bool HasName;
+    Type *VTy;
+};
+struct Instruction : Value {};
+struct EntryWithKey { StringMapEntry entry; char key[6]; };
+}
+
+extern DeclarativeLLVM::Value declarative_value;
+extern DeclarativeLLVM::Instruction declarative_instruction;
+extern DeclarativeLLVM::EntryWithKey declarative_entry;
+extern DeclarativeLLVM::DenseMapPair declarative_buckets[4];
+extern unsigned declarative_used[1];
+extern DeclarativeLLVM::LLVMContextImpl declarative_impl;
+extern DeclarativeLLVM::LLVMContext declarative_context;
+extern DeclarativeLLVM::Type declarative_type;
+
+DeclarativeLLVM::Value::ValueTy declarative_enum_anchor = DeclarativeLLVM::Value::InstructionVal;
+DeclarativeLLVM::DenseMapPair declarative_buckets[4] = {
+    {&declarative_value, &declarative_entry.entry}, {nullptr, nullptr}, {nullptr, nullptr}, {nullptr, nullptr},
+};
+unsigned declarative_used[1] = {1};
+DeclarativeLLVM::EntryWithKey declarative_entry{{5, &declarative_value}, {'h', 'e', 'l', 'l', 'o', '\0'}};
+DeclarativeLLVM::LLVMContextImpl declarative_impl{{declarative_buckets, declarative_used, 1, 4}};
+DeclarativeLLVM::LLVMContext declarative_context{&declarative_impl};
+DeclarativeLLVM::Type declarative_type{declarative_context, 7};
+DeclarativeLLVM::Value declarative_value{0, true, &declarative_type};
+DeclarativeLLVM::Instruction declarative_instruction{DeclarativeLLVM::Value{2, false, &declarative_type}};
 
 extern "C" NOINLINE void natvisor_stop() {
     volatile int keep = basic.n;

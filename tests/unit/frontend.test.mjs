@@ -93,6 +93,54 @@ for (const text of ["{", "}", "prefix{x", "bad}tail", "{x,}"]) {
   test(`invalid display template ${JSON.stringify(text)}`, () => assert.throws(() => parseDisplay(text)));
 }
 
+test("partial mode recovers a trailing missing DisplayString brace", () => {
+  const xml = type(display("prefix{x"), "Recovered");
+  const strict = generate(xml);
+  assert.equal(strict.status, "failure");
+  assert.ok(strict.diagnostics.some(({ code }) => code === "NV_DISPLAY"));
+  for (const target of ["gdb", "lldb"]) {
+    const partial = generate(xml, { mode: "partial" }, target);
+    assert.equal(partial.status, "success", JSON.stringify(partial.diagnostics));
+    assert.equal(partial.coverage.rules[0].status, "accepted");
+    assert.ok(partial.diagnostics.some(({ code }) => code === "NV_DISPLAY"));
+    assert.match(partial.code, /"prefix"/);
+  }
+  const malformed = generate(type(display("{call()")), { mode: "partial" });
+  assert.equal(malformed.status, "failure");
+  assert.ok(malformed.diagnostics.some(({ code }) => code === "NV_DISPLAY"));
+  const mixed = generate(
+    type(display("prefix{x") + display("{bad()}"), "Mixed") + type(display("ok"), "Keep"),
+    { mode: "partial" });
+  assert.equal(mixed.status, "partial");
+  assert.deepEqual(mixed.coverage.rules.map((rule) => rule.status), ["skipped", "accepted"]);
+  assert.ok(mixed.diagnostics.some(({ code }) => code === "NV_UNSUPPORTED_CALL"));
+});
+
+test("LLVM-style declarative member calls translate without inferior calls", () => {
+  const getName = parseExpression("this->getName()").expression;
+  assert.equal(getName.kind, "call");
+  assert.equal(getName.name, "getName");
+  const memberGetName = parseExpression("ptr->getName()").expression;
+  assert.equal(memberGetName.kind, "call");
+  assert.equal(memberGetName.name, "getName");
+  const opcode = parseExpression("getOpcodeName(SubclassID - InstructionVal)").expression;
+  assert.equal(opcode.kind, "call");
+  assert.equal(opcode.name, "getOpcodeName");
+  const xml = type(display("{this->getName()} {getOpcodeName(SubclassID - InstructionVal)}"), "CallProbe");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /_declarative_call\(/);
+    assert.match(result.code, /30: "or"/);
+    assert.doesNotMatch(result.code, /\b(?:eval|exec|parse_and_eval|EvaluateExpression|call_function)\(/u);
+  }
+  const listCall = generate(type(display("ok") +
+    expand("<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer><ValueNode>getName()</ValueNode></LinkedListItems>"),
+  "ListCall"));
+  assert.equal(listCall.status, "success", JSON.stringify(listCall.diagnostics));
+  assert.match(listCall.code, /_declarative_call\(node, "getName", None\)/);
+});
+
 const cases = [
   [`<AutoVisualizer/>`, "NV_ROOT"],
   [`<AutoVisualizer xmlns="wrong"/>`, "NV_ROOT"],
@@ -637,6 +685,33 @@ test("partial dependency facts use definitely evaluated conditions and pointer c
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
     ["skipped", "accepted", "skipped", "accepted", "accepted"]);
+});
+
+test("condition scalar proofs stay scoped to guarded sites and inherit through guards", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(display("{flag}") + expand(synthetic(display("row"), 'Name="s" Condition="flag != 0"')), "SyntheticLeak"),
+    type(expand(synthetic(display("{flag}"), 'Name="s" Condition="flag != 0"')), "SyntheticInherited"),
+    type(display("{x}", 'Condition="x" IncludeView="debug"') + display("{x}"), "ScopedCondition"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, { mode: "partial" }, target);
+    assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+      ["skipped", "skipped", "accepted", "skipped"]);
+  }
+});
+
+test("undeclared template argument aliases keep cast target dependencies", () => {
+  const xml = [
+    type(display("{bad()}"), "Wrapper&lt;Special&gt;", 'IncludeView="main"'),
+    type(display("ok"), "Wrapper&lt;*&gt;", 'IncludeView="helper"'),
+    type(display("{*(Wrapper&lt;Alias&gt;*)this}"), "AliasArgCast"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "accepted", "skipped"]);
 });
 
 test("fact-based dependency propagation rechecks targets and reports why", () => {

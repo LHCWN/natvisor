@@ -107,6 +107,10 @@ function validateLocalAddresses(expr: Expression): void {
     case "cast":
       validateLocalAddresses(expr.object);
       break;
+    case "call":
+      if (expr.receiver) validateLocalAddresses(expr.receiver);
+      for (const argument of expr.arguments) validateLocalAddresses(argument);
+      break;
     default:
       break;
   }
@@ -116,6 +120,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
   const diagnostics: Diagnostic[] = [];
   const constructs = new Set<string>();
   const unsupported = new Set<string>();
+  const recoverable = new Set<string>();
   const intrinsicNames = new Map<string, string>();
   const resolveIntrinsic: ResolveIntrinsic = (name) => intrinsicNames.get(name);
   function issue(at: Element, code: string, message: string, feature = at.tag): void {
@@ -227,7 +232,20 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     for (const display of nodes) {
       if (display.tag !== "DisplayString") continue;
       check(display, ["Condition", "Optional", ...viewAttributes], true);
-      const parsed = attempt(display, () => parseDisplay(display.text, resolveIntrinsic));
+      const parsed = attempt(display, () => {
+        let recovered: { code: string; message: string } | undefined;
+        const parts = parseDisplay(display.text, resolveIntrinsic, undefined, (code, message) => {
+          recovered ??= { code, message };
+        });
+        if (recovered) {
+          diagnostics.push({
+            code: recovered.code, severity: "warning", message: recovered.message,
+            source, line: display.line, ruleId: id,
+          });
+          recoverable.add(display.tag);
+        }
+        return parts;
+      });
       if (parsed) result.push({ parts: parsed, ...guard(display) });
     }
     return result;
@@ -460,6 +478,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     source, sourceIndex, line: node.line, id, type, priority, optional, pattern, alternatives, intrinsics, diagnostics, displays, stringViews,
     ...views(node),
     ...(expand ? { expansion: expansions } : {}), constructs: [...constructs], unsupported: [...unsupported],
+    recoverable: [...recoverable],
   };
 }
 
