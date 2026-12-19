@@ -55,6 +55,19 @@ def _kind(value):
     return _type_kind(_type(value))
 
 
+def _is_array_type(tp):
+    return tp.code == gdb.TYPE_CODE_ARRAY
+
+
+def _array_address(value):
+    if _type(value).code != gdb.TYPE_CODE_ARRAY:
+        return None
+    address = _checked(value).address
+    if address is None:
+        raise _RenderError("array has no address")
+    return int(address)
+
+
 def _type_size(tp):
     size = tp.sizeof
     if not isinstance(size, int) or size < 1 or tp.code == gdb.TYPE_CODE_VOID:
@@ -79,11 +92,49 @@ def _integer_base(tp):
     return tp.target().strip_typedefs().unqualified() if _is_enum(tp) else tp
 
 
-def _enum_type(context, name):
-    tp = gdb.lookup_type(name).strip_typedefs().unqualified()
-    if not _is_enum(tp):
-        raise _RenderError("expected enum type: " + name)
-    return tp
+def _enum_member(tp, name):
+    for label, number in _enum_members(tp):
+        if label == name:
+            return number
+    return None
+
+
+def _lookup_enum_constant(context, scope, name):
+    tp = _resolve_scope_type(context, scope)
+    if _is_enum(tp):
+        number = _enum_member(tp, name)
+        if number is not None:
+            return tp, number
+        raise _RenderError("unknown enumerator: " + scope + "::" + name)
+    found = _nested_enum_constant(tp, name)
+    if found is not None:
+        return found
+    raise _RenderError("unknown enumerator: " + scope + "::" + name)
+
+
+def _nested_enum_constant(tp, name):
+    label = str(tp)
+    try:
+        output = gdb.execute("info types ^" + re.escape(label) + "::", to_string=True)
+    except gdb.error:
+        return None
+    for line in output.splitlines():
+        match = re.match(r"^\d+:\t(.+);$", line)
+        if match is None:
+            continue
+        try:
+            candidate = gdb.lookup_type(match.group(1))
+        except gdb.error:
+            continue
+        if candidate.code != gdb.TYPE_CODE_ENUM:
+            continue
+        try:
+            number = _enum_member(candidate, name)
+        except _RenderError:
+            continue
+        if number is not None:
+            return candidate, number
+    return None
 
 
 def _enum_members(tp):
@@ -156,32 +207,253 @@ def _same_pointee(a, b):
     return _pointee(_type(a)) == _pointee(_type(b))
 
 
-def _named_type(context, name):
-    words = name.split()
-    stars = words.count("*")
-    base = " ".join(words[:len(words) - stars])
-    if base.startswith("$T"):
+def _owner_type(context):
+    if isinstance(context, gdb.Type):
+        owner = context.strip_typedefs().unqualified()
+    else:
         owner = _layout_type(context)
-        if owner.code == gdb.TYPE_CODE_PTR:
-            owner = _pointee(owner)
-        tp = owner.template_argument(int(base[2:]) - 1)
-        if not isinstance(tp, gdb.Type):
-            raise _RenderError("template argument is not a type")
+    if owner.code == gdb.TYPE_CODE_PTR:
+        owner = _pointee(owner)
+    return owner
+
+
+def _scope_parts(name):
+    parts, current, depth, index = [], "", 0, 0
+    while index < len(name):
+        ch = name[index]
+        if ch == "<":
+            depth += 1
+            current += ch
+            index += 1
+        elif ch == ">":
+            depth -= 1
+            current += ch
+            index += 1
+        elif depth == 0 and name.startswith("::", index):
+            parts.append(current)
+            current = ""
+            index += 2
+        else:
+            current += ch
+            index += 1
+    if current or not parts:
+        parts.append(current)
+    return parts
+
+
+def _strip_template(name):
+    position = name.find("<")
+    return name if position < 0 else name[:position]
+
+
+def _lookup_type_name(name):
+    try:
+        return gdb.lookup_type(name).strip_typedefs().unqualified()
+    except gdb.error:
+        return None
+
+
+def _base_type_names(tp, depth=0, seen=None):
+    if depth >= _MAX_DEPTH or tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+        return []
+    if seen is None:
+        seen = set()
+    key = str(tp)
+    if key in seen:
+        return []
+    seen.add(key)
+    names = []
+    for field in tp.fields():
+        if not (field.is_base_class or field.name is None):
+            continue
+        try:
+            base = field.type.strip_typedefs().unqualified()
+        except gdb.error:
+            continue
+        names.append(str(base))
+        names.extend(_base_type_names(base, depth + 1, seen))
+    return names
+
+
+def _field_typedef(tp, base, depth=0, seen=None):
+    if depth >= _MAX_DEPTH or tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+        return None
+    if seen is None:
+        seen = set()
+    key = str(tp)
+    if key in seen:
+        return None
+    seen.add(key)
+    fields = tp.fields()
+    for field in fields:
+        try:
+            label = str(field.type).strip()
+        except gdb.error:
+            label = ""
+        last = label.rsplit("::", 1)[-1] if "::" in label else label
+        if last == base:
+            try:
+                return field.type.strip_typedefs().unqualified()
+            except gdb.error:
+                pass
+        if field.is_base_class or field.name is None:
+            try:
+                nested = field.type.strip_typedefs().unqualified()
+            except gdb.error:
+                continue
+            found = _field_typedef(nested, base, depth + 1, seen)
+            if found is not None:
+                return found
+    for field in fields:
+        if not (field.is_base_class or field.name is None):
+            continue
+        try:
+            nested = field.type.strip_typedefs().unqualified()
+        except gdb.error:
+            continue
+        found = _field_typedef(nested, base, depth + 1, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def _resolve_owner_type(owner, base):
+    owner_name = owner.name or str(owner)
+    candidates = []
+    if "::" not in base:
+        candidates.append(owner_name + "::" + base)
+        for base_name in _base_type_names(owner):
+            candidates.append(base_name + "::" + base)
+        parts = _scope_parts(owner_name)
+        stripped = parts[:-1] + [_strip_template(parts[-1])] if parts else []
+        if stripped:
+            candidates.append("::".join(stripped) + "::" + base)
+        for index in range(len(parts) - 1, 0, -1):
+            prefix = "::".join(parts[:index])
+            candidates.append(prefix + "::" + base)
+    for candidate in candidates:
+        found = _lookup_type_name(candidate)
+        if found is not None:
+            return found
+    found = _field_typedef(owner, base)
+    if found is not None:
+        return found
+    if base == "value_type":
+        try:
+            types = []
+            index = 0
+            while index < 16:
+                try:
+                    argument = owner.template_argument(index)
+                except Exception:
+                    break
+                if isinstance(argument, gdb.Type):
+                    types.append(argument)
+                index += 1
+            if len(types) == 1:
+                return types[0].strip_typedefs().unqualified()
+        except Exception:
+            pass
+    return _lookup_type_name(base)
+
+
+def _template_argument_for_owner(owner, index):
+    try:
+        return owner.template_argument(index - 1)
+    except Exception:
+        raise _RenderError("unavailable template argument $T" + str(index))
+
+
+def _template_type(context, index):
+    argument = _template_argument_for_owner(_owner_type(context), index)
+    if not isinstance(argument, gdb.Type):
+        raise _RenderError("template parameter $T" + str(index) + " is not a type")
+    return argument.strip_typedefs().unqualified()
+
+
+def _template_value(context, index):
+    argument = _template_argument_for_owner(_owner_type(context), index)
+    if isinstance(argument, gdb.Type):
+        raise _RenderError("template parameter $T" + str(index) + " is not a value")
+    return argument
+
+
+def _template_label(context, index):
+    owner = _owner_type(context)
+    try:
+        argument = owner.template_argument(index - 1)
+    except Exception:
+        raise _RenderError("unavailable template argument $T" + str(index))
+    if isinstance(argument, gdb.Type):
+        return str(argument)
+    try:
+        kind = _type_kind(_type(argument))
+        if kind in ("int", "bool"):
+            return str(_integer(argument))
+        if kind == "float":
+            return str(_float(argument))
+        if kind == "pointer":
+            return format(_address(argument), "#x")
+    except _EXPECTED:
+        pass
+    return str(argument)
+
+
+def _resolve_scope_type(context, scope):
+    if scope.startswith("$T"):
+        parts = scope.split("::")
+        match = re.fullmatch(r"\$T([1-9]\d*)", parts[0])
+        if match is None:
+            raise _RenderError("unavailable type: " + scope)
+        tp = _template_type(context, int(match.group(1)))
+        for part in parts[1:]:
+            found = _resolve_owner_type(tp, part)
+            if found is None:
+                raise _RenderError("unavailable type: " + scope)
+            tp = found
+        return tp
+    tp = _lookup_type_name(scope)
+    if tp is None:
+        tp = _resolve_owner_type(_owner_type(context), scope)
+    if tp is None:
+        raise _RenderError("unavailable type: " + scope)
+    return tp
+
+
+def _named_type(context, name):
+    base, stars = _split_type_name(name)
+    owner = _owner_type(context)
+    if base.startswith("$T"):
+        match = re.fullmatch(r"\$T([1-9]\d*)", base)
+        if match is None:
+            raise _RenderError("invalid template parameter " + base)
+        tp = _template_type(context, int(match.group(1)))
     elif base in ("size_t", "ptrdiff_t"):
         tp = _size_type(context, base == "ptrdiff_t")
     else:
-        try:
-            tp = gdb.lookup_type(base)
-        except gdb.error:
-            aliases = {"signed": "int", "unsigned": "unsigned int", "signed int": "int",
-                       "short int": "short", "long int": "long", "long long int": "long long",
-                       "signed char": "signed char", "signed short": "short", "signed long": "long",
-                       "unsigned short int": "unsigned short", "unsigned long int": "unsigned long",
-                       "unsigned long long int": "unsigned long long"}
-            tp = gdb.lookup_type(aliases.get(base, base))
+        aliases = {"signed": "int", "unsigned": "unsigned int", "signed int": "int",
+                   "short int": "short", "long int": "long", "long long int": "long long",
+                   "signed char": "signed char", "signed short": "short", "signed long": "long",
+                   "unsigned short int": "unsigned short", "unsigned long int": "unsigned long",
+                   "unsigned long long int": "unsigned long long"}
+        tp = _lookup_type_name(aliases.get(base, base)) if "::" in base else None
+        if tp is None:
+            tp = _resolve_owner_type(owner, base)
+        if tp is None:
+            raise _RenderError("unavailable type: " + name)
     for _ in range(stars):
         tp = tp.pointer()
     return tp.strip_typedefs().unqualified()
+
+
+def _read_uint(context, address, width):
+    names = {1: "unsigned char", 2: "unsigned short", 4: "unsigned int", 8: "unsigned long long"}
+    tp = _named_type(context, names.get(width, "unsigned long long"))
+    try:
+        pointer = gdb.Value(address).cast(tp.pointer())
+        return int(pointer.dereference())
+    except gdb.error as error:
+        raise _RenderError(str(error))
 
 
 def _size_type(context, signed=False):
@@ -235,6 +507,23 @@ def _synthetic_entry(value):
 
 
 def _item_format_type(tp, specification):
+    if tp is _STRING_LITERAL_TYPE:
+        if specification in _string_formats:
+            return "string"
+        raise _RenderError("string literal requires a string format")
+    if specification in _string_formats:
+        _string_element_type(tp, specification)
+        return "string"
+    if specification == "array":
+        _type_size(_index_type(tp))
+        return "array"
+    if specification == "en":
+        if not _is_enum(tp):
+            raise _RenderError("en requires an enum value")
+        _int_type(tp)
+        return "enum"
+    if specification in ("na", "nd"):
+        return "nested"
     if specification not in ("d", "g", "e", "f"):
         raise _RenderError("unsupported Item format")
     kind = _type_kind(tp)
@@ -251,7 +540,7 @@ def _item_format_type(tp, specification):
 def _format_child(context, value, specification):
     tp = _type(value)
     kind = _item_format_type(tp, specification)
-    if specification == "d":
+    if specification in ("d", "en"):
         return value
     text = _format(context, value, specification)
     if kind == "float":
@@ -322,6 +611,29 @@ def _raw_segment(value):
 def _type_name(value):
     tp = _layout_type(value)
     return (tp.name or tp.tag) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
+
+
+def _type_names(value):
+    names = []
+    seen = set()
+    def add(tp, depth=0):
+        if depth >= _MAX_DEPTH:
+            return
+        try:
+            tp = tp.strip_typedefs().unqualified()
+        except gdb.error:
+            return
+        if tp.code not in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION):
+            return
+        label = tp.name or tp.tag
+        if label and label not in seen:
+            seen.add(label)
+            names.append(label)
+        for field in tp.fields():
+            if field.is_base_class:
+                add(field.type, depth + 1)
+    add(_layout_type(value))
+    return names
 `;
 
 export const gdbRegistration = String.raw`

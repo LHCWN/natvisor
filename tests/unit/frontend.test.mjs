@@ -53,9 +53,9 @@ test("signed casts preserve the pointer suffix and distinguish signed char", () 
 
 const invalidExpressions = [
   "", "a=", "a += 1", "x; import os", "a.b()", "a()", "f(x, y)", "a[", "a[]", "a]", "a.", "a->",
-  "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2l", '"text"', "a::", "sizeof(value)",
-  "sizeof(int", "sizeof int", "(struct Type*)p", "(Thing)p", "a ? b", "a ? b :", "x,,x", "x,view()", "x,view(two words)", "x,view(sample),",
-  "x,view(sample)nd", "x,[0]x", "a,[3", "$i", "$T1", "$foo", "a,b,c", "z@", "(a", "a +", "x ** 2 +",
+  "a++b", "a--b", "++a", "--a", "09", "1LLUu", "0x", "1.2l", "a::", "sizeof()",
+  "sizeof(int", "sizeof int", "(struct Type*)p", "a ? b", "a ? b :", "x,,x", "x,view()", "x,view(two words)", "x,view(sample),",
+  "x,[0]x", "a,[3", "$i", "$foo", "a,b,c", "z@", "(a", "a +", "x ** 2 +",
   "constructor(x)",
   "a" + "+a".repeat(130),
 ];
@@ -73,12 +73,23 @@ test("operator binding, lazy ternary association and index scope", () => {
   assert.equal(parseExpression("values[$i]", true).expression.index.name, "$i");
 });
 
+test("display templates skip braces inside string literals", () => {
+  assert.deepEqual(parseDisplay('{"a}b",sb}'), [
+    { expression: { kind: "string", text: "a}b" }, format: "sb" },
+  ]);
+  assert.deepEqual(parseDisplay('prefix{"a\\"}b",s8b}suffix'), [
+    "prefix",
+    { expression: { kind: "string", text: 'a"}b' }, format: "s8b" },
+    "suffix",
+  ]);
+});
+
 for (const [text, parts] of [["", []], ["plain", ["plain"]], ["{{value}}", ["{value}"]],
   ["{n}tail", [{ expression: { kind: "identifier", name: "n" } }, "tail"]],
   ["{{{n,x}}}", ["{", { expression: { kind: "identifier", name: "n" }, format: "x" }, "}"]]]) {
   test(`display template ${JSON.stringify(text)}`, () => assert.deepEqual(parseDisplay(text), parts));
 }
-for (const text of ["{", "}", "{x,nd}", "prefix{x", "bad}tail", "{x,}"]) {
+for (const text of ["{", "}", "prefix{x", "bad}tail", "{x,}"]) {
   test(`invalid display template ${JSON.stringify(text)}`, () => assert.throws(() => parseDisplay(text)));
 }
 
@@ -401,14 +412,16 @@ test("overlapping named view filters are still conflicts and malformed filters f
   assert.ok(generate(type(display("a"), "Same", 'IncludeView="x;"')).diagnostics.some(({ code }) => code === "NV_VIEW"));
   assert.ok(generate(a, { view: "two words" }).diagnostics.some(({ code }) => code === "NV_OPTIONS"));
 });
-test("named views are supported on summary and flattened expansions", () => {
-  const xml = type(display("{child,view(compact)}") + expand("<ExpandedItem>child,view(compact)</ExpandedItem>"));
+test("named views are supported on summary, flattened expansions and Item values", () => {
+  const xml = type(display("{child,view(compact)}") +
+    expand("<ExpandedItem>child,view(compact)</ExpandedItem>" + item("child,view(compact)")));
   const result = generate(xml);
-  assert.equal(result.status, "success");
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
   assert.match(result.code, /_nested_summary\(.*"compact"/);
   assert.match(result.code, /yield from _expanded\(.*"compact"/);
-  const wrongPlace = generate(type(expand(item("child,view(compact)"))));
-  assert.ok(wrongPlace.diagnostics.some(({ code }) => code === "NV_VIEW"));
+  assert.match(result.code, /_formatted_item\(value, _member\(value, "child"\), "", None, "compact"/);
+  const wrongView = generate(type(expand(item("child,view(bad view)"))));
+  assert.ok(wrongView.diagnostics.some(({ code }) => code === "NV_VIEW"));
 });
 test("template partial specializations have precedence over an enclosing wildcard", () => {
   const specific = type(display("specific"), "Outer&lt;short,*&gt;");
@@ -473,17 +486,34 @@ test("LLDB formatted floating-point children are built from target data", () => 
   assert.match(result.code, /def _make_float\(/);
   assert.doesNotMatch(result.code, /SetValueFromCString/);
 });
-test("formatted Item values reject presentation-only formats and length specifiers", () => {
-  for (const text of ["value,en", "value,s8", "value,[3]s8", "value,array"]) {
+test("formatted Item values reject unsupported numeric formats and missing array lengths", () => {
+  for (const text of ["value,x", "value,X", "value,o", "value,b", "value,bb", "value,array"]) {
     const result = generate(type(expand(item(text))));
     assert.equal(result.status, "failure", text);
     assert.ok(result.diagnostics.some(({ code }) => code === "NV_FORMAT"), text);
+  }
+});
+test("formatted Item values accept enum, string and length-qualified array formats", () => {
+  for (const text of ["value,en", "value,s8", "value,[3]s8", 'value,s', "(unsigned char *)pointer,4", "value,na", "(Value*)this,nd", "value,view(flags)"]) {
+    const result = generate(type(expand(item(text))));
+    assert.equal(result.status, "success", text + " " + JSON.stringify(result.diagnostics));
   }
 });
 test("formatted CustomListItems items are emitted with preserved types", () => {
   const result = generate(custom('<Item Name="value">field,g</Item>'));
   assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
   assert.match(result.code, /yield "value", _format_child\(value, _member\(value, "field"\), "g"\)/);
+});
+
+test("CustomListItems Item values preserve string, array and view formatting", () => {
+  const result = generate(custom(
+    '<Item Name="lit">&quot;hi&quot;,s8</Item>' +
+    '<Item Name="bytes">(unsigned char *)data,2</Item>' +
+    '<Item Name="viewed">child,view(compact)</Item>'));
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  assert.match(result.code, /_formatted_item\(value, _string_literal\(value, "hi"\), "s8"/);
+  assert.match(result.code, /_formatted_item\(value, _cast\(value, "unsigned char \*", _member\(value, "data"\)\), "array", _integer\(_constant\(value, "2"\)\)/);
+  assert.match(result.code, /_formatted_item\(value, _member\(value, "child"\), "", None, "compact"/);
 });
 test("floating-point expressions emit target arithmetic and numeric casts", () => {
   for (const target of ["gdb", "lldb"]) {
@@ -579,6 +609,94 @@ test("partial dependency analysis uses view visibility and known scalar casts", 
   }
 });
 
+test("partial dependency facts filter owner and declared-rule cast targets", () => {
+  const xml = [
+    type(display("{bad()}"), "Excluded"),
+    type(display("ok") + expand(""), "Unrelated"),
+    type(display("{this,view(detail)na}"), "Owner", 'IncludeView="detail"'),
+    type(display("{*this,view(detail)na}"), "OwnerDeref", 'IncludeView="detail"'),
+    type(display("{*(Unrelated*)this}"), "CastDeclared"),
+    type(display("{*(Excluded*)this}"), "CastToExcluded"),
+    type(display("{*(Alias*)this}"), "AliasCast"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "accepted", "accepted", "accepted", "accepted", "skipped", "skipped"]);
+});
+
+test("partial dependency facts use definitely evaluated conditions and pointer contexts", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(display("{other}", 'Condition="!(other &amp;&amp; value)"'), "ConditionLeft"),
+    type(display("{value}", 'Condition="!(other &amp;&amp; value)"'), "ConditionRight"),
+    type(display("{ptr}") + expand("<ArrayItems><Size>0</Size><ValuePointer>ptr</ValuePointer></ArrayItems>"), "PointerProof"),
+    type(expand(synthetic(display("{flag}"), 'Name="s" Condition="flag != 0"')), "SyntheticProof"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "accepted", "skipped", "accepted", "accepted"]);
+});
+
+test("fact-based dependency propagation rechecks targets and reports why", () => {
+  const xml = [
+    type(display("{bad()}"), "Leaf"),
+    type(display("{*(Target*)this}"), "Wrapper"),
+    type(display("{child}"), "Target"),
+    type(display("{*(Leaf*)this}"), "Direct"),
+    type(display("ok") + expand(""), "Keep"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "skipped", "skipped", "accepted"]);
+  const direct = result.coverage.rules.find((rule) => rule.type === "Direct");
+  assert.match(direct.diagnostics[0].message, /Leaf/);
+  assert.match(direct.diagnostics[0].message, /Nested visualization may require an excluded type rule/);
+  assert.match(direct.diagnostics[0].message, /"kind":"unary"/);
+});
+
+test("partial dependency facts cover Item views, na, nd and CustomList yield names", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(expand(item("child,view(compact)")), "ItemView"),
+    type(expand(item("child,na")), "ItemNoAddress"),
+    type(expand('<CustomListItems><Item Name="n-{child}">1</Item></CustomListItems>'), "YieldName"),
+    type(expand('<CustomListItems><Variable Name="i" InitialValue="0"/><Item Name="{i}">1</Item></CustomListItems>'), "YieldLocal"),
+    type(display("ok") + expand(""), "Keep"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "skipped", "skipped", "accepted", "accepted"]);
+});
+
+test("partial dependency facts do not treat address-of operands or yield names as scalar", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(display("{other}") + expand("<ArrayItems><Size>1</Size><ValuePointer>&amp;other</ValuePointer></ArrayItems>"), "AddressPointer"),
+    type(display("ok") + expand(""), "Keep"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "accepted"]);
+});
+
+test("partial mode treats expressions used as integer sizes as scalar", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(display("{count, view(default)na}"), "Unknown"),
+    type(display("{count}") + expand("<ArrayItems><Size>count</Size><ValuePointer>ptr</ValuePointer></ArrayItems>"), "Sized"),
+    type(expand("<ArrayItems><Size>count</Size><ValuePointer>ptr</ValuePointer></ArrayItems>"), "SizedOnly"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "accepted", "accepted"]);
+});
+
 test("selection fallbacks enter the partial nested dependency fixpoint", () => {
   const xml = [
     type(display("{bad()}"), "Thing", 'Priority="High" ExcludeView="debug"'),
@@ -631,4 +749,92 @@ test("string view is emitted as a text projection and validated independently", 
   assert.match(result.code, /_STRING_VIEW = True/);
   assert.match(result.code, /"s8b", _integer/);
   assert.ok(generate(xml, { stringView: "yes" }).diagnostics.some(({ code }) => code === "NV_OPTIONS"));
+});
+
+test("qualified, const, alias and template cast types parse", () => {
+  const casts = [
+    ["(const char*)data", "const char *"],
+    ["(value_type*)begin", "value_type *"],
+    ["(llvm::ArrayType*)p", "llvm::ArrayType *"],
+    ["(llvm::Use**)p", "llvm::Use * *"],
+    ["(llvm::ArrayRef<clang::TemplateArgument> *)p", "llvm::ArrayRef<clang::TemplateArgument> *"],
+    ["(storage_type *)buffer", "storage_type *"],
+    ["(MapEntryTy**)table", "MapEntryTy * *"],
+    ["(llvm::ISD::NodeType)this->NodeType", "llvm::ISD::NodeType"],
+  ];
+  for (const [text, type] of casts) {
+    const parsed = parseExpression(text);
+    assert.equal(parsed.expression.kind, "cast", text);
+    assert.equal(parsed.expression.type, type, text);
+  }
+  for (const [text, type] of [
+    ["sizeof(llvm::ArrayRef<clang::TemplateArgument>)", "llvm::ArrayRef<clang::TemplateArgument>"],
+    ["sizeof(const unsigned char *)", "const unsigned char *"],
+    ["sizeof(MyType)", "MyType"],
+  ]) {
+    const parsed = parseExpression(text);
+    assert.deepEqual(parsed.expression, { kind: "sizeof", type }, text);
+  }
+});
+
+test("template parameters, nested enum scopes and string literals parse", () => {
+  assert.deepEqual(parseExpression("$T2").expression, { kind: "template", index: 2 });
+  assert.deepEqual(parseExpression("$T6::IntMask").expression,
+    { kind: "enumerator", scope: "$T6", name: "IntMask" });
+  assert.deepEqual(parseExpression("$T2::InfoTy::IntMask").expression,
+    { kind: "enumerator", scope: "$T2::InfoTy", name: "IntMask" });
+  assert.deepEqual(parseExpression('"$T4",s8b'), {
+    expression: { kind: "string", text: "$T4" }, format: "s8b",
+  });
+  assert.deepEqual(parseExpression('"a\\n\\"b",sb').expression, { kind: "string", text: 'a\n"b' });
+  const nested = parseExpression("($T1)(*(intptr_t *)Value.Data & $T6::PointerBitMask)");
+  assert.equal(nested.expression.kind, "cast");
+  assert.equal(nested.expression.type, "$T1");
+});
+
+test("combined no-address, no-derived and view format modifiers parse", () => {
+  assert.deepEqual(parseExpression("(TypeDecl *)this,view(cpp)nand"), {
+    expression: { kind: "cast", type: "TypeDecl *", object: { kind: "identifier", name: "this" } },
+    view: "cpp", noAddress: true, noDerived: true,
+  });
+  assert.deepEqual(parseExpression("BufferPtr,nasb"), {
+    expression: { kind: "identifier", name: "BufferPtr" }, format: "sb", noAddress: true,
+  });
+  assert.deepEqual(parseExpression("ExplicitSpec,view(int)en"), {
+    expression: { kind: "identifier", name: "ExplicitSpec" }, format: "en", view: "int",
+  });
+  assert.deepEqual(parseExpression("value,nand").noAddress, true);
+  assert.deepEqual(parseExpression("StoredNameKind(Ptr & PtrMask),en").expression, {
+    kind: "cast", type: "StoredNameKind",
+    object: { kind: "binary", operator: "&", left: { kind: "identifier", name: "Ptr" },
+      right: { kind: "identifier", name: "PtrMask" } },
+  });
+  const generated = generate(type(display("{BufferPtr,nasb}") + expand(item("BufferPtr,nasb"))));
+  assert.equal(generated.status, "success", JSON.stringify(generated.diagnostics));
+});
+
+test("bare numeric lengths qualify array expressions", () => {
+  const parsed = parseExpression("(unsigned char *)Value.buffer,1");
+  assert.equal(parsed.expression.kind, "cast");
+  assert.equal(parsed.expression.type, "unsigned char *");
+  assert.deepEqual(parsed.length, { kind: "integer", text: "1" });
+  assert.equal(parsed.format, "array");
+  assert.deepEqual(parseExpression("data,0x10").length, { kind: "integer", text: "0x10" });
+  assert.deepEqual(parseExpression("data,0b10").length, { kind: "integer", text: "0b10" });
+  for (const text of ["data,08", "data,1LLUu"]) {
+    assert.throws(() => parseExpression(text), (error) => error.code === "NV_EXPRESSION", text);
+  }
+});
+
+test("Item and display values accept string formats, raw lengths and view modifiers", () => {
+  for (const text of [
+    "this+1,s", '"$T4",s8b', "(unsigned char *)Value.buffer,1",
+    "this,view(flags)na", "(Value*)this,nd", "Decl,view(name)nd",
+  ]) {
+    const result = generate(type(expand(item(text))));
+    assert.equal(result.status, "success", text + " " + JSON.stringify(result.diagnostics));
+  }
+  const displayForm = generate(type(display("{Decl,view(name)nd}") +
+    display('{" ",sb}') + display("{(unsigned char *)Value.buffer,1}")));
+  assert.equal(displayForm.status, "success", JSON.stringify(displayForm.diagnostics));
 });

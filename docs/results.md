@@ -6,13 +6,13 @@ The release was tested in x86-64 WSL 2. The debuggers loaded generated Python wi
 | --- | --- |
 | Clean npm install, TypeScript build, and declarations | PASS |
 | Isolated TypeScript consumer installed from `natvisor-0.3.0.tgz` | PASS |
-| Unit and golden tests | 228 PASS. V8 measured 98.89% of core lines and 92.28% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
-| ELF/DWARF 4 with GCC 13.3.0 | 82 PASS in GDB and 84 PASS in LLDB, including Synthetic children, floating-point expressions and local bit reinterpretation, formatting errors, and the freestanding i386 C fixture |
-| ELF/DWARF 4 with Clang 18.1.3 | 82 PASS in GDB and 84 PASS in LLDB |
-| Named `debug` view with GCC and `StringView` enabled | 82 PASS in GDB and 84 PASS in LLDB, including nested view selection and summary priority |
+| Unit and golden tests | 237 PASS. V8 measured 98.06% of core lines and 90.10% of branches. Embedded Python is counted as TypeScript string data in this measurement. |
+| ELF/DWARF 4 with GCC 13.3.0 | 88 PASS in GDB and 90 PASS in LLDB, including Synthetic children, floating-point expressions and local bit reinterpretation, formatting errors, type/template/enum expression probes, and the freestanding i386 C fixture |
+| ELF/DWARF 4 with Clang 18.1.3 | 88 PASS in GDB and 90 PASS in LLDB |
+| Named `debug` view with GCC and `StringView` enabled | 88 PASS in GDB and 90 PASS in LLDB, including nested view selection and summary priority |
 | An array of 100,000 elements | Summary plus the first ten children required exactly ten indexed reads per backend. LLDB reported the full count and the probe requested the tenth child first. |
 | Formatter registration and reload | PASS in both debuggers. GDB matched C structs and unions and retained one registration on reload. LLDB exposed summaries and children from both bundles after importing two files with the same basename. |
-| Live inferior under WSL | 84 PASS in GDB and 86 PASS in LLDB after process tracing was enabled. Both verified refreshed values at the second stop. The earlier managed session blocked inferior launch. |
+| Live inferior under WSL | 90 PASS in GDB and 92 PASS in LLDB after process tracing was enabled. Both verified refreshed values at the second stop. LLDB 21 and 24 both passed the 92-scenario profile. The earlier managed session blocked inferior launch. |
 
 ## Real-project corpus
 
@@ -20,14 +20,14 @@ Translation totals count source rules accepted in `partial` mode per backend. An
 
 | Input | Translation and import | Objects exercised |
 | --- | --- | --- |
-| LLVM at `d9e90fd83ac2` | 7 of 34 original rules accepted per backend | The original LLVM Natvis was loaded in GDB and LLDB. Each verified three `llvm::ArrayRef<int>` states and three `llvm::StringRef` states, including an embedded NUL. All six passed in both ordinary and `StringView` modes. |
-| Clang at the same LLVM revision | 5 of 96 original rules accepted per backend | Translation only. A Clang object fixture has not been run. |
+| LLVM at `d9e90fd83ac2` | 17 of 34 original rules accepted per backend. Diagnostics: 13 `NV_DEPENDENCY` and 4 `NV_UNSUPPORTED_CALL`. | The original LLVM Natvis was loaded in GDB and LLDB. The live fixture verified `llvm::ArrayRef<int>`, `llvm::StringRef` with an embedded NUL, `llvm::SmallVector`, `llvm::SmallString`, and `llvm::PointerIntPair` in ordinary and `StringView` modes. `Expected` and `PointerUnionMembers` translation succeeds but their original Natvis field paths do not match the pinned headers. |
+| Clang at the same LLVM revision | 14 of 96 original rules accepted per backend. Diagnostics: 82 `NV_DEPENDENCY` and one `NV_DISPLAY` for the malformed `clang::ParsedTemplateArgument` DisplayString. | Translation only. A Clang object fixture has not been run. |
 | Microsoft STL from the installed Visual Studio 2022 environment, MSVC toolset 14.43 | 81 of 242 rules accepted per backend. Both generated scripts loaded and registered. | MSVC objects and PDB were not run. This installed file is a separate input from the pinned Microsoft STL release. |
 | Pinned Microsoft STL release `vs-2022-17.14` | BLOCKED. The checkout was unavailable in this session. | Vector, array, and optional scenarios are planned. |
 | GLM at `6f14f4792a0c` | 27 of 27 original rules accepted per backend. | Formatted scalar and Boolean vectors, zero and nonzero float `vec2` length expansions, float `vec3` color `Synthetic` child, double `vec2` length, `glm::quat`, and matrix row and column order passed in GDB and LLDB. The corpus check requires all 27 rules accepted per backend. |
 | nlohmann/json v3.12.0 | 18 of 18 original rules accepted and loaded per backend. | Three live scenarios passed per debugger under WSL with GCC and Clang and in native Windows CLANG64. The fixture checks null, Boolean, and signed integer values. The published Natvis also contains STL-dependent object and array expansions. |
 
-The LLVM fixture lives at [llvm_fixture.cpp](../tests/corpus/llvm_fixture.cpp). It builds against the LLVM headers and libraries from the pinned checkout and uses the unmodified upstream Natvis. The [corpus manifest](../tests/corpus/manifest.json) records exact revisions, source files, licenses, build profiles, and planned scenarios. The installed Microsoft STL input has SHA-256 `2c660e29c4ed0bfdf7f3c4155d768c8d7175a9e40a11e96582c405320f49520c`.
+The LLVM fixture lives at [llvm_fixture.cpp](../tests/corpus/llvm_fixture.cpp). It builds against the LLVM headers and libraries from the pinned checkout and uses the unmodified upstream Natvis. The runner launches it live in both debuggers because `SmallVector`, `SmallString`, and `PointerIntPair` require initialization. The [corpus manifest](../tests/corpus/manifest.json) records exact revisions, source files, licenses, build profiles, and scenarios. The installed Microsoft STL input has SHA-256 `2c660e29c4ed0bfdf7f3c4155d768c8d7175a9e40a11e96582c405320f49520c`.
 
 See [troubleshooting by rule](troubleshooting.md#translation-failures-in-real-sources). The upstream examples can be inspected in [GLM's Natvis](https://chromium.googlesource.com/external/github.com/g-truc/glm/%2B/refs/heads/master/util/glm.natvis) and [nlohmann/json v3.12.0](https://raw.githubusercontent.com/nlohmann/json/v3.12.0/nlohmann_json.natvis).
 

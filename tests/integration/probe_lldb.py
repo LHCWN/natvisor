@@ -25,7 +25,13 @@ def describe(child, depth=0):
     name = re.sub(r"\s+>", ">", tp.GetName())
     scalar_type = tp.GetEnumerationIntegerType() if tp.GetTypeClass() == lldb.eTypeClassEnumeration else tp
     flags = scalar_type.GetTypeFlags()
-    if flags & lldb.eTypeIsInteger:
+    if tp.IsPointerType():
+        error = lldb.SBError()
+        address = child.GetValueAsUnsigned(error)
+        if error.Fail():
+            raise RuntimeError(error.GetCString())
+        text = format(address, "#x")
+    elif flags & lldb.eTypeIsInteger:
         error = lldb.SBError()
         signed = flags & lldb.eTypeIsSigned
         number = (child.GetValueAsSigned if signed else child.GetValueAsUnsigned)(error)

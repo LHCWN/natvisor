@@ -67,6 +67,8 @@ export type Expression =
   | { readonly kind: "enumerator"; readonly scope: string; readonly name: string }
   | { readonly kind: "integer"; readonly text: string }
   | { readonly kind: "float"; readonly text: string }
+  | { readonly kind: "string"; readonly text: string }
+  | { readonly kind: "template"; readonly index: number }
   | { readonly kind: "bool"; readonly value: boolean }
   | { readonly kind: "member"; readonly object: Expression; readonly name: string; readonly indirect: boolean }
   | { readonly kind: "index"; readonly object: Expression; readonly index: Expression }
@@ -86,6 +88,8 @@ export interface FormattedExpression {
   readonly format?: Format;
   readonly length?: Expression;
   readonly view?: string;
+  readonly noAddress?: boolean;
+  readonly noDerived?: boolean;
 }
 
 export type DisplayPart = string | FormattedExpression;
@@ -99,7 +103,11 @@ export interface Display extends Guard { readonly parts: readonly DisplayPart[] 
 
 export type CustomStatement =
   | ({ readonly kind: "exec"; readonly slot: number; readonly value: Expression } & Guard)
-  | ({ readonly kind: "yield"; readonly name?: readonly DisplayPart[]; readonly value: Expression; readonly format?: Format } & Guard)
+  | ({
+      readonly kind: "yield"; readonly name?: readonly DisplayPart[]; readonly value: Expression;
+      readonly format?: Format; readonly length?: Expression; readonly view?: string;
+      readonly noAddress?: boolean; readonly noDerived?: boolean;
+    } & Guard)
   | ({ readonly kind: "break" } & Guard)
   | ({ readonly kind: "loop"; readonly statements: readonly CustomStatement[] } & Guard)
   | { readonly kind: "branch"; readonly choices: readonly (Guard & {
@@ -125,7 +133,11 @@ export interface Synthetic extends Guard {
 export type Expansion =
   | CustomList
   | Synthetic
-  | ({ readonly kind: "item"; readonly name: string; readonly value: Expression; readonly format?: Format } & Guard)
+  | ({
+      readonly kind: "item"; readonly name: string; readonly value: Expression;
+      readonly format?: Format; readonly length?: Expression; readonly view?: string;
+      readonly noAddress?: boolean; readonly noDerived?: boolean;
+    } & Guard)
   | ({ readonly kind: "expanded"; readonly value: Expression; readonly raw: boolean; readonly view?: string } & Guard)
   | ({
       readonly kind: "array" | "index";

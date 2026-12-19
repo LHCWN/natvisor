@@ -34,5 +34,5 @@ done
 
 output=${NATVISOR_ARTIFACTS:-"$root/artifacts/debuggers"}
 npm run test:corpus -- llvm clang
-NATVISOR_ARTIFACTS="$output/llvm" bash scripts/test-local.sh --llvm
-NATVISOR_ARTIFACTS="$output/llvm-string-view" bash scripts/test-local.sh --llvm --string-view
+NATVISOR_ARTIFACTS="$output/llvm" bash scripts/test-local.sh --llvm --live
+NATVISOR_ARTIFACTS="$output/llvm-string-view" bash scripts/test-local.sh --llvm --string-view --live

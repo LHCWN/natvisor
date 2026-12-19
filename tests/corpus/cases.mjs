@@ -1,4 +1,4 @@
-export function corpusCases(project, stringView) {
+export function corpusCases(project, stringView, live = false) {
   if (project === "glm") return [
     { variable: "float_vector1", summary: "[0.123457]", children: [["x", "float", "0.123457"]] },
     { variable: "double_vector1", summary: "[0.123457]", children: [["x", "double", "0.123457"]] },
@@ -55,6 +55,19 @@ export function corpusCases(project, stringView) {
     { variable: "binary_ref", summary: stringView ? "a\\0b" : '"a\\u0000b"', children: [
       ["[size]", "unsigned long", "3"], ["[0]", "char", "97"], ["[1]", "char", "0"], ["[2]", "char", "98"],
     ] },
+    ...(live ? [
+      { variable: "small_vector", summary: "[1, 2]", children: [
+        ["[size]", "unsigned int", "2"], ["[capacity]", "unsigned int", "4"],
+        ["[0]", "int", "1"], ["[1]", "int", "2"],
+      ] },
+      { variable: "small_string", summary: stringView ? "abc" : '"abc"', children: [
+        ["[size]", "unsigned long", "3"], ["[capacity]", "unsigned long", "8"],
+        ["[0]", "char", "97"], ["[1]", "char", "98"], ["[2]", "char", "99"],
+      ] },
+      { variable: "pointer_int_pair", summary: "3: 0x0 [2]", children: [
+        ["[ptr]", "int *", "0x0"], ["[int]", "unsigned long", "2"],
+      ] },
+    ] : []),
   ];
   throw Error(`No runtime fixture for ${project}`);
 }

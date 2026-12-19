@@ -26,31 +26,29 @@ No GLM rule remains unsupported or excluded in the pinned corpus. Other real-sou
 
 ## LLVM corpus
 
-The pinned LLVM Natvis (`d9e90fd83ac2`) currently translates 7 of 34 rules per backend (20.6%). Current diagnostics are dominated by expression cast/alias grammar (`NV_EXPRESSION` 37), nested dependencies (`NV_DEPENDENCY` 10), format/item gaps (`NV_FORMAT` 9), and member calls (`NV_UNSUPPORTED_CALL` 4).
+The pinned LLVM Natvis (`d9e90fd83ac2`) translates 17 of 34 rules per backend (50.0%) in partial mode. Remaining diagnostics are `NV_DEPENDENCY` (13) and `NV_UNSUPPORTED_CALL` (4). Accepted rules include `SmallVectorImpl`, `ArrayRef`, `SmallString`, `StringView`, `StringRef`, `PunnedPointer`, both `PointerIntPair` specializations, `PointerUnionMembers`, `iplist`, `DenseMap`, the big-endian packed helper, `Type`, `SDNode`, `IntegerType`, `ilist_node`, and `Use`.
 
-Plan:
+Implemented:
 
-1. **Type names and casts in expressions.** Accept qualified, `const`, class-relative, and typedef/template alias names in casts and `sizeof`, resolving them through debugger type metadata and reporting an explicit diagnostic when lookup is unavailable. Target rules: `llvm::SmallVectorImpl`, `llvm::SmallString`, `llvm::Expected`, `llvm::PunnedPointer`, `llvm::PointerIntPair`.
-2. **Template parameters and qualified enum constants.** Support `$Tn` in expression type and enum positions, function-style casts such as `($T1)(expr)` / `($T4)(expr)`, non-type template constants, and nested enum/bitmask constants such as `$T6::PointerBitMask`, `$T5::IntShift`, and `$T2::InfoTy::IntMask`. Target rules: pointer-int/union members and packed endianness helpers.
-3. **Item and length formats.** Cover length-qualified raw-byte and string Item/display forms used by `packed_endian_specific_integral` and `StringMapEntry` (`(unsigned char *)Value.buffer,1/2/4/8`, `this+1,s`, `,s8b`, `na`/named-view combinations) and preserve scalar format validation.
-4. **Dependency and view cleanup.** Recheck `IntrusiveRefCntPtr`, `SmallPtrSet`, `DenseMap`, `StringMap`, and `Expected` after their prerequisites compile, keeping `NV_DEPENDENCY` only where an excluded rule is reachable.
-5. **Runtime verification.** Extend [llvm_fixture.cpp](../tests/corpus/llvm_fixture.cpp) with `SmallVector`, `SmallString`, `Expected`, and pointer-int/union scenarios, covering both ordinary and named views in GDB and LLDB.
+1. **Type names and casts.** Casts and `sizeof` resolve qualified, `const`, class-relative typedef, and template alias names through debugger metadata. Pointer/array decay and integer/pointer casts are supported.
+2. **Template parameters and enum constants.** `$Tn` works as a type, enum scope, and non-type expression. Nested enum and class-scoped enumerator lookup searches nested enum types, and string literals substitute `$Tn` labels at runtime.
+3. **Item and display formats.** Combined modifiers (`nand`, `nasb`), view+format combinations, bare numeric array lengths, and Item string, enum, array, view, `na`, and `nd` forms are parsed and lowered.
+4. **Dependency cleanup.** Expressions proven scalar by explicit size contexts are no longer treated as possible nested summaries, which accepts `DenseMap`. Other unformatted substitutions remain conservatively excluded when they may reach an excluded rule.
+5. **Runtime verification.** The live LLVM fixture exercises `SmallVector`, `SmallString`, `PointerIntPair`, `ArrayRef`, and `StringRef` in GDB and LLDB in ordinary and `StringView` modes. It also constructs `llvm::Expected`; runtime formatting for `Expected` and `PointerUnionMembers` remains blocked by layout mismatches in the pinned Natvis (`TStorage.buffer`/`ErrorStorage.buffer` and `Val.Value.Data` do not match the pinned headers).
 
-Exit criterion: the pinned LLVM Natvis compiles with no unreported skips for all rules whose layouts are representable in the fixture, and the fixture checks the planned scenarios in both debuggers.
+Remaining work: the four rules that call member functions (`llvm::Value`, `User`, `Instruction`, and `GlobalValue`) stay unsupported because Natvis expression calls and inferior calls remain outside MVP generated code. Their exclusion causes `NV_DEPENDENCY` on rules with unformatted substitutions that could reach them (`APInt`, `IntrusiveRefCntPtr`, `SmallPtrSet`, `StringMap`, `StringMapEntry`, `Triple`, `Expected`, the little-endian packed helper, `ConstantSDNode`, `ConstantInt`, `LLVMContext`, `Module`, and `Pass`). Record the pinned layout mismatches separately rather than inferring or executing inferior calls.
 
 ## Clang corpus
 
-The Clang Natvis at the same LLVM revision currently translates 5 of 96 rules per backend (5.2%). Current diagnostics are mostly `NV_EXPRESSION` (271), followed by `NV_DEPENDENCY` (25), `NV_FORMAT` (22), `NV_VIEW` (3), `NV_UNSUPPORTED_CALL` (3), and `NV_DISPLAY` (1).
+The pinned Clang Natvis at the same revision translates 13 of 96 rules per backend (13.5%) in partial mode. Current diagnostics are `NV_DEPENDENCY` (82) and `NV_DISPLAY` (1). Qualified, `const`, class-relative, typedef, and template cast types, nested enum/bitfield/member expressions, string literals, combined format modifiers, view+format forms, and Item formats now parse. The remaining parse failure is the unterminated DisplayString expression in `clang::ParsedTemplateArgument` (line 618). That excluded rule causes conservative `NV_DEPENDENCY` reports on rules whose unformatted nested substitutions may reach it.
 
 Plan:
 
-1. **Qualified type casts and base-expression casts.** Parse casts to `clang::*` and nested qualified types (for example `(clang::Type::TypeClass)TypeBits.TC`, `(clang::BuiltinType *)this`, `(TypedefNameDecl *)this`) and evaluate dereference/cast chains through debugger type metadata. This is the main blocker across `clang::Type`, declaration, and statement rules.
-2. **Member/enum access and expression literals.** Fix qualified enum/bitfield member expressions such as `TypeBits.TC`, `StmtBits.sClass`, `DeclContextBits.DeclKind`, support string literals in expressions (for example `" ",sb`), and support `view(...)nd`/`nd` combinations required by Clang item/display expressions.
-3. **Views and type dispatch.** Recheck `clang::Type` dispatch views (`cmn`, `poly`, `cpp`, `left`, `right`, `flags`, `Dependence`, `Cache`, `FromAST`) after casts and view propagation are available, preserving `NV_DEPENDENCY` when a nested subtype rule is genuinely excluded.
-4. **Declaration and AST families.** After the core cast/member grammar works, cover the remaining `NV_FORMAT` and `NV_VIEW` cases in declaration, template, and storage rules, and resolve `NV_TYPE_CONFLICT` cases only where precedence is defined.
-5. **Object fixture.** Add a Clang object fixture with `clang::Type`/decl instances (or representative layout fixtures) and verify the selected views in GDB and LLDB; until then the corpus report remains translation-only.
+1. **Malformed source rule.** Keep the explicit diagnostic for the unterminated DisplayString and record it as a source error rather than guessing a repair.
+2. **Dependency reachability.** Refine or verify nested dependency analysis for `clang::Type` dispatch views and declaration families using explicit type and format facts, so unrelated rules are not all conservatively excluded by one malformed rule.
+3. **Object fixture.** Add a Clang object fixture with `clang::Type` and declaration instances (or representative layout fixtures) and verify selected views in GDB and LLDB; until then the corpus report remains translation-only.
 
-Exit criterion: the pinned Clang Natvis reaches a measured accepted-rule total with explicit diagnostics for every remaining exclusion, and the fixture verifies representative type/declaration views in both debuggers.
+Exit criterion: the pinned Clang Natvis reaches a measured accepted-rule total with explicit diagnostics for every remaining exclusion, and the fixture verifies representative type and declaration views in both debuggers.
 
 ## Microsoft STL corpus
 

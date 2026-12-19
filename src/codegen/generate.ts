@@ -21,6 +21,8 @@ function lower(expr: Expression, value: string, owner: string): string {
       return `_member(${value}, ${literal(expr.name)})`;
     case "integer": return `_constant(${owner}, ${literal(expr.text)})`;
     case "float": return `_constant_float(${owner}, ${literal(expr.text)})`;
+    case "string": return `_string_literal(${owner}, ${literal(expr.text)})`;
+    case "template": return `_template_constant(${owner}, ${expr.index})`;
     case "bool": return `_boolean(${owner}, ${expr.value ? "True" : "False"})`;
     case "member": {
       const base = lower(expr.object, value, owner);
@@ -72,6 +74,8 @@ function expressionType(expr: Expression, layout: string, owner: string): string
       return "_member_type(" + layout + ", " + literal(expr.name) + ")";
     case "integer": return "_constant_type(" + owner + ", " + literal(expr.text) + ")[0]";
     case "float": return "_constant_float_type(" + owner + ", " + literal(expr.text) + ")[0]";
+    case "string": return "_string_literal_type(" + owner + ")";
+    case "template": return "_template_constant_type(" + owner + ", " + expr.index + ")";
     case "bool": return "_named_type(" + owner + ', "bool")';
     case "member": {
       const base = nested(expr.object);
@@ -125,8 +129,13 @@ function renderParts(parts: readonly DisplayPart[]): string {
     if (typeof part === "string") return literal(part);
     const value = expression(part.expression);
     const view = part.view ? literal(part.view) : "view";
-    if (part.view || part.format === "na") {
-      return "_nested_summary(" + [value, view, "depth", part.format === "na" ? "False" : "True"].join(", ") + ")";
+    const noAddress = part.format === "na" || Boolean(part.noAddress);
+    if (part.view || part.format === "na" || part.format === "nd" || part.noAddress || part.noDerived) {
+      if (part.format && part.format !== "na" && part.format !== "nd") {
+        const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
+        return "_format(" + ["value", value, literal(part.format), length, view, "depth"].join(", ") + ")";
+      }
+      return "_nested_summary(" + [value, view, "depth", noAddress ? "False" : "True"].join(", ") + ")";
     }
     const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
     return "_format(" + ["value", value, literal(part.format ?? ""), length, view, "depth"].join(", ") + ")";
@@ -159,9 +168,24 @@ function valueChecks(expr: Expression, format?: Format): string[] {
   return [format ? `_item_format_type(${type}, ${literal(format)})` : type];
 }
 
-function formattedExpression(expr: Expression, format?: Format): string {
-  const value = expression(expr);
-  return format ? `_format_child(value, ${value}, ${literal(format)})` : value;
+function formattedItemValue(
+  raw: string, format: Format | undefined, length: Expression | undefined, view: string | undefined,
+  noAddress: boolean | undefined, noDerived: boolean | undefined, name: string, ruleId: string,
+): string {
+  const scalarFormat = format !== undefined && ["d", "g", "e", "f", "en"].includes(format) &&
+    !length && !view && !noAddress && !noDerived;
+  if (scalarFormat) return `_format_child(value, ${raw}, ${literal(format)})`;
+  if (format || length || view || noAddress || noDerived) {
+    const lengthCode = length ? "_integer(" + expression(length) + ")" : "None";
+    const selected = view ? literal(view) : "None";
+    const modifier = noAddress && noDerived ? "nand" : noAddress ? "na" : noDerived ? "nd" : "";
+    const specification = format ?? modifier;
+    return "_formatted_item(" + [
+      "value", raw, literal(specification), lengthCode, selected,
+      "depth", name, literal(ruleId), "budget",
+    ].join(", ") + ")";
+  }
+  return raw;
 }
 
 function syntheticChecks(item: Synthetic): string[] {
@@ -178,7 +202,10 @@ function expansionChecks(item: Expansion): string[] {
     case "synthetic":
       return syntheticChecks(item);
     case "item":
-      return valueChecks(item.value, item.format);
+      return [
+        ...valueChecks(item.value, item.format),
+        ...(item.length ? ["_int_type(" + typeQuery(item.length) + ")"] : []),
+      ];
     case "expanded":
       return [typeQuery(item.value)];
     case "array":
@@ -238,7 +265,11 @@ function statementChecks(statement: CustomStatement): string[] {
     case "exec":
       return ["_assignment_type(_local_layout(_locals[" + statement.slot + "]), " + typeQuery(statement.value) + ")"];
     case "yield":
-      return [...valueChecks(statement.value, statement.format), ...displayChecks(statement.name ?? [])];
+      return [
+        ...valueChecks(statement.value, statement.format),
+        ...(statement.length ? ["_int_type(" + typeQuery(statement.length) + ")"] : []),
+        ...displayChecks(statement.name ?? []),
+      ];
     case "loop":
       return customChecks(statement.statements);
     case "branch":
@@ -257,7 +288,7 @@ function spendCustomStep(out: Python): void {
   out.line("_custom_step(budget)");
 }
 
-function emitStatements(out: Python, statements: readonly CustomStatement[]): void {
+function emitStatements(out: Python, statements: readonly CustomStatement[], ruleId: string): void {
   if (!statements.length) out.line("pass");
   for (const statement of statements) {
     spendCustomStep(out);
@@ -266,7 +297,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[]): vo
         for (const [index, branch] of statement.choices.entries()) {
           const condition = guardConditions(branch, () => customChecks(branch.statements));
           out.block((index ? "elif " : "if ") + (condition.join(" and ") || "True"), () => {
-            emitStatements(out, branch.statements);
+            emitStatements(out, branch.statements, ruleId);
           });
         }
         break;
@@ -275,7 +306,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[]): vo
         out.block("while " + (condition.join(" and ") || "True"), () => {
           // A loop with no emitted children still consumes the step budget.
           spendCustomStep(out);
-          emitStatements(out, statement.statements);
+          emitStatements(out, statement.statements, ruleId);
         });
         break;
       }
@@ -288,7 +319,11 @@ function emitStatements(out: Python, statements: readonly CustomStatement[]): vo
       case "yield":
         guarded(out, statement, () => statementChecks(statement), () => {
           const label = statement.name ? renderParts(statement.name) : '"[" + str(emitted) + "]"';
-          out.line("yield " + label + ", " + formattedExpression(statement.value, statement.format));
+          const child = formattedItemValue(
+            expression(statement.value), statement.format, statement.length, statement.view,
+            statement.noAddress, statement.noDerived, label, ruleId,
+          );
+          out.line("yield " + label + ", " + child);
           out.line("emitted += 1");
           out.block("if emitted >= count", () => out.line("return"));
         });
@@ -300,7 +335,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[]): vo
   }
 }
 
-function emitCustomList(out: Python, list: CustomList): void {
+function emitCustomList(out: Python, list: CustomList, ruleId: string): void {
   out.block("def " + list.binding + "_layout(value, view)", () => {
     out.line("_locals = []");
     for (const variable of list.variables) {
@@ -322,7 +357,7 @@ function emitCustomList(out: Python, list: CustomList): void {
       // Keep the function a generator even when the script only contains Exec.
       out.line("yield from ()");
       out.line("emitted = 0");
-      emitStatements(out, list.statements);
+      emitStatements(out, list.statements, ruleId);
     });
     out.line("nodes = _Nodes(items())");
     out.line("return count, nodes, lambda i: nodes.get(i)[0]");
@@ -352,9 +387,15 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
           `lambda i: ${literal(item.name)})`);
         break;
       }
-      case "item":
-        out.line(`yield (1, lambda i: (${literal(item.name)}, ${formattedExpression(item.value, item.format)}), lambda i: ${literal(item.name)})`);
+      case "item": {
+        const raw = expression(item.value);
+        const child = formattedItemValue(
+          raw, item.format, item.length, item.view, item.noAddress, item.noDerived,
+          literal(item.name), ctx.ruleId,
+        );
+        out.line(`yield (1, lambda i: (${literal(item.name)}, ${child}), lambda i: ${literal(item.name)})`);
         break;
+      }
       case "expanded":
         out.line(`yield from _expanded(${expression(item.value)}, depth, budget, ${item.raw ? "True" : "False"}, ${item.view ? literal(item.view) : "view"})`);
         break;
@@ -439,7 +480,7 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
     ruleIndex: index, ruleId: rule.id,
     ids: new Map(syntheticNodes.map((node, id) => [node, id] as const)),
   };
-  for (const item of expansions) if (item.kind === "custom") emitCustomList(out, item);
+  for (const item of expansions) if (item.kind === "custom") emitCustomList(out, item, rule.id);
   for (const intrinsic of rule.intrinsics) {
     for (const typeOnly of [false, true]) {
       const name = intrinsic.binding + (typeOnly ? "_type" : "");
@@ -586,9 +627,8 @@ def _visible_rule(rule, view):
 
 
 def _select(value, view=_DEFAULT_VIEW, text=False):
-    name = _type_name(value)
-    if name is not None:
-        excluded = set()
+    excluded = set()
+    for name in _type_names(value):
         for pattern, rule in _RULES:
             if rule[0] in excluded or not _visible_rule(rule, view) or not pattern.fullmatch(name):
                 continue

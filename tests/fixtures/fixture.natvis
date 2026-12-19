@@ -62,6 +62,33 @@
     <DisplayString>partial specialization</DisplayString>
     <Expand><Item Name="shortA">a</Item></Expand>
   </Type>
+  <Type Name="demo::TemplateInfo&lt;*&gt;">
+    <DisplayString>{$T1::Mask}</DisplayString>
+    <Expand><Item Name="mask">$T1::Mask</Item></Expand>
+  </Type>
+  <Type Name="demo::TemplateCount&lt;*,*&gt;">
+    <DisplayString>{&quot;quoted&quot;,s8}{&quot; raw&quot;,sb} count={$T2}</DisplayString>
+    <Expand><Item Name="lit">&quot;$T2&quot;,s8b</Item></Expand>
+  </Type>
+  <Type Name="demo::AliasPtr&lt;*&gt;">
+    <DisplayString>{(value_type*)data,s8}</DisplayString>
+    <Expand><Item Name="value">(value_type*)data,s8</Item></Expand>
+  </Type>
+  <Type Name="demo::TemplateCast&lt;*&gt;">
+    <DisplayString>{($T1*)data,s8}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="demo::Casting">
+    <DisplayString>{(const char *)text,s8b} raw={(demo::Info::Values)raw,en} bytes={(unsigned char *)&amp;raw,2}</DisplayString>
+    <Expand>
+      <Item Name="text">(const char *)text,s</Item>
+      <Item Name="bytes">(unsigned char *)&amp;raw,2</Item>
+    </Expand>
+  </Type>
+  <Type Name="demo::ArrayCast">
+    <DisplayString>{(char*)text,s8b}</DisplayString>
+    <Expand/>
+  </Type>
   <Type Name="Expr">
     <DisplayString>quotient={x/y}; remainder={x%y}; hex={x,x}; compare={x &lt; u}</DisplayString>
     <Expand>
@@ -209,6 +236,7 @@
       <Variable Name="i" InitialValue="0"/>
       <Loop Condition="i &lt; count">
         <Item Name="item-{i}">data[i],g</Item>
+        <Item Name="lit-{i}">&quot;hi&quot;,s8</Item>
         <Exec>++i</Exec>
       </Loop>
     </CustomListItems></Expand>

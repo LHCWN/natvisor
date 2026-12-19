@@ -26,8 +26,8 @@
       "revision": "d9e90fd83ac2cb43cac950872493cdb2f723335c",
       "license": "Apache-2.0 WITH LLVM-exception",
       "natvis": "llvm/utils/LLVMVisualizers/llvm.natvis",
-      "scenarios": ["ArrayRef<int> length 0", "ArrayRef<int> length 1", "ArrayRef<int> length 5", "empty StringRef", "ASCII StringRef", "StringRef with embedded NUL"],
-      "profile": "GCC or Clang, -O0 -g -gdwarf-4, LLVM headers from pinned checkout"
+      "scenarios": ["ArrayRef<int> length 0", "ArrayRef<int> length 1", "ArrayRef<int> length 5", "empty StringRef", "ASCII StringRef", "StringRef with embedded NUL", "SmallVector elements", "SmallString text", "PointerIntPair null pointer and integer"],
+      "profile": "GCC or Clang, -O0 -g -gdwarf-4, LLVM headers from pinned checkout, live launch"
     },
     {
       "id": "clang",

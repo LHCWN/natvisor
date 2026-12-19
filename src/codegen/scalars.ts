@@ -5,6 +5,62 @@ class _RenderError(Exception):
     pass
 
 
+_STRING_LITERAL_TYPE = object()
+
+
+def _split_type_name(name):
+    depth = 0
+    parts = []
+    current = ""
+    for ch in name:
+        if ch == "<":
+            depth += 1
+            current += ch
+        elif ch == ">":
+            depth -= 1
+            current += ch
+        elif ch.isspace() and depth == 0:
+            if current:
+                parts.append(current)
+                current = ""
+        else:
+            current += ch
+    if current:
+        parts.append(current)
+    stars = 0
+    words = []
+    for part in parts:
+        if part == "*":
+            stars += 1
+        elif part in ("&", "&&"):
+            raise _RenderError("reference types are not supported as cast targets")
+        elif part in ("const", "volatile"):
+            continue
+        else:
+            words.append(part)
+    if not words:
+        raise _RenderError("invalid type name: " + name)
+    return " ".join(words), stars
+
+
+def _string_literal_type(context):
+    return _STRING_LITERAL_TYPE
+
+
+def _string_literal(context, text):
+    if "$T" not in text:
+        return text
+    return re.sub(r"\$T([1-9]\d*)", lambda match: _template_label(context, int(match.group(1))), text)
+
+
+def _template_constant_type(context, index):
+    return _type(_template_value(context, index))
+
+
+def _template_constant(context, index):
+    return _template_value(context, index)
+
+
 def _rank(name, size):
     name = name.replace("unsigned ", "").replace("signed ", "").strip()
     if name in ("bool", "char", "signed", "unsigned") and size == 1:
@@ -194,17 +250,25 @@ def _cast_type(context, name, operand):
     target_kind, operand_kind = _type_kind(target), _type_kind(operand)
     if target_kind == "pointer":
         if operand_kind != "pointer":
-            if operand_kind == "float":
+            if operand_kind == "other":
+                if not _is_array_type(operand):
+                    raise _RenderError("pointer cast requires an integer, pointer or array")
+            elif operand_kind == "float":
                 raise _RenderError("pointer cast requires an integer or pointer")
-            _int_type(operand)
+            else:
+                _int_type(operand)
     elif target_kind == "float":
         if operand_kind not in ("int", "bool", "float"):
             raise _RenderError("unsupported floating-point cast")
         if operand_kind != "float":
             _int_type(operand)
     else:
-        _int_type(target)
-        if operand_kind != "float":
+        target_bits, _signed, _rank = _int_type(target)
+        if operand_kind == "pointer":
+            pointer_bits = _type_size(_named_type(context, "void *")) * 8
+            if target_bits < pointer_bits:
+                raise _RenderError("integer cast cannot hold a pointer")
+        elif operand_kind != "float":
             _int_type(operand)
     return target
 
@@ -346,11 +410,16 @@ def _cast(context, name, value):
     if kind == "pointer":
         if _kind(value) == "pointer":
             return _make(context, tp, _address(value))
+        if _kind(value) == "other":
+            address = _array_address(value)
+            if address is None:
+                raise _RenderError("pointer cast requires an integer, pointer or array")
+            return _make(context, tp, address)
         if _kind(value) == "float":
-            raise _RenderError("only zero may be cast from integer to pointer")
-        if _integer(value) == 0:
-            return _make(context, tp, 0)
-        raise _RenderError("only zero may be cast from integer to pointer")
+            raise _RenderError("pointer cast requires an integer or pointer")
+        bits = _type_size(tp) * 8
+        number = _integer(value) % (1 << bits)
+        return _make(context, tp, number)
     if kind == "float":
         if _kind(value) == "float":
             number = _float(value)
@@ -359,6 +428,12 @@ def _cast(context, name, value):
         else:
             raise _RenderError("unsupported cast to floating-point type")
         return _make_float(context, tp, _narrow_float(number, tp))
+    if _kind(value) == "pointer":
+        bits, _signed, _ = _int_type(tp)
+        pointer_bits = _type_size(_named_type(context, "void *")) * 8
+        if bits < pointer_bits:
+            raise _RenderError("integer cast cannot hold a pointer")
+        return _make_int(context, _address(value), tp)
     if _kind(value) == "float":
         number = _float(value)
         if number != number or number in (float("inf"), float("-inf")):
@@ -515,11 +590,7 @@ def _binary(context, op, left, right):
 
 
 def _enum_constant(context, scope, name):
-    tp = _enum_type(context, scope)
-    for label, number in _enum_members(tp):
-        if label == name:
-            return tp, number
-    raise _RenderError("unknown enumerator: " + scope + "::" + name)
+    return _lookup_enum_constant(context, scope, name)
 
 
 def _enumerator(context, scope, name):
@@ -536,6 +607,21 @@ def _enum_label(value):
         if member == number:
             return label
     return str(number)
+
+
+def _formatted_item(context, value, specification, length, view, depth, name, rule_id, budget):
+    if specification in ("d", "g", "e", "f", "en"):
+        return _format_child(context, value, specification)
+    selected_view = view if view is not None else _DEFAULT_VIEW
+    def summary(_parent, _view, _depth):
+        if specification in _string_formats:
+            return _format(context, value, specification, length, selected_view, depth)
+        if specification == "array":
+            return _format(context, value, "array", length, selected_view, depth)
+        if specification in ("na", "nd", "nand") or view is not None:
+            return _nested_summary(value, selected_view, depth, "na" not in specification)
+        raise _RenderError("unsupported Item format")
+    return _make_synthetic(context, depth, selected_view, name, rule_id, summary, None, budget)
 
 
 def _nested_summary(value, view, depth, include_address):
@@ -570,22 +656,40 @@ def _string_width(element_type, specification):
     return width
 
 
+def _string_element_type(tp, specification):
+    element = _index_type(tp)
+    if _type_kind(element) == "other":
+        _type_size(element)
+        return
+    _string_width(element, specification)
+
+
 def _display_type(tp, specification):
+    if tp is _STRING_LITERAL_TYPE:
+        if specification not in _string_formats:
+            raise _RenderError("string literal requires a string format")
+        return
     if specification in _string_formats:
-        _string_width(_index_type(tp), specification)
+        _string_element_type(tp, specification)
     elif specification == "array":
         _type_size(_index_type(tp))
     elif specification == "en":
         if not _is_enum(tp):
             raise _RenderError("en requires an enum value")
         _int_type(tp)
+    elif specification in ("na", "nd"):
+        return
     elif _type_kind(tp) != ("float" if specification in ("g", "e", "f") else "pointer"):
         _int_type(tp)
 
 
 def _text(value, specification, length):
     element_type, available = _element_type(value)
-    width = _string_width(element_type, specification)
+    aggregate = _type_kind(element_type) == "other"
+    width = _string_width(element_type, specification) if not aggregate else (
+        2 if specification in ("su", "sub") else 4 if specification.startswith("s32") else 1)
+    if aggregate:
+        _type_size(element_type)
     encoding = "utf-16-le" if width == 2 else "utf-32-le" if width == 4 else (
         "utf-8" if specification.startswith("s8") else "latin-1")
     data = bytearray()
@@ -594,17 +698,34 @@ def _text(value, specification, length):
         raise _RenderError("invalid string length")
     units = limit if length is None and available is None else available if length is None else length
     capped = units > limit or (length is None and available is None)
-    for index in range(min(limit, units)):
-        unit = _integer(_index(value, index)) % (1 << (width * 8))
-        if not unit and length is None:
-            capped = False
-            break
-        data.extend(unit.to_bytes(width, "little"))
+    if aggregate:
+        if _kind(value) != "pointer":
+            raise _RenderError("string format on an aggregate requires a pointer")
+        address = _address(value)
+        for index in range(min(limit, units)):
+            unit = _read_uint(value, address + index * width, width) % (1 << (width * 8))
+            if not unit and length is None:
+                capped = False
+                break
+            data.extend(unit.to_bytes(width, "little"))
+    else:
+        for index in range(min(limit, units)):
+            unit = _integer(_index(value, index)) % (1 << (width * 8))
+            if not unit and length is None:
+                capped = False
+                break
+            data.extend(unit.to_bytes(width, "little"))
     text = data.decode(encoding, errors="replace") + ("…" if capped else "")
     return text.replace("\0", "\\0") if specification.endswith("b") else _json_quote(text)
 
 
 def _format(context, value, specification, length=None, view=_DEFAULT_VIEW, depth=0):
+    if isinstance(value, str):
+        if specification in _string_formats:
+            return value if specification.endswith("b") else _json_quote(value)
+        if not specification:
+            return _json_quote(value)
+        raise _RenderError("string literal requires a string format")
     if specification in _string_formats:
         return _text(value, specification, length)
     if specification == "array":

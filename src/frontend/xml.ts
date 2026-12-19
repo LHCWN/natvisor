@@ -74,7 +74,10 @@ function readXml(source: NatvisSource, errors: Diagnostic[]): Element | undefine
 
 const viewAttributes = ["IncludeView", "ExcludeView"];
 const priorities = ["Low", "MediumLow", "Medium", "MediumHigh", "High"];
-const itemFormats: ReadonlySet<Format> = new Set(["d", "g", "e", "f"]);
+const itemFormats: ReadonlySet<Format> = new Set([
+  "d", "g", "e", "f", "en", "s", "s8", "su", "s32", "sb", "s8b", "sub", "s32b",
+  "na", "nd", "array",
+]);
 
 function validateLocalAddresses(expr: Expression): void {
   if (localReinterpretation(expr)) return;
@@ -162,10 +165,11 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
   }
   function itemExpression(text: string, locals?: ReadonlyMap<string, number>): FormattedExpression {
     const result = parseExpression(text, false, resolveIntrinsic, locals);
-    if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
-    if (result.length) throw new InputError("NV_FORMAT", "Item values do not support a length specifier");
     if (result.format && !itemFormats.has(result.format)) {
       throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported for Item values`);
+    }
+    if (result.format === "array" && !result.length) {
+      throw new InputError("NV_FORMAT", "Item array format requires a length");
     }
     validateLocalAddresses(result.expression);
     return result;
@@ -267,7 +271,11 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       const parsed = attempt(at, () => itemExpression(at.text));
       return name && parsed ? {
         kind: "item", name, value: parsed.expression,
-        ...(parsed.format ? { format: parsed.format } : {}), ...guard(at),
+        ...(parsed.format ? { format: parsed.format } : {}),
+        ...(parsed.length ? { length: parsed.length } : {}),
+        ...(parsed.view ? { view: parsed.view } : {}),
+        ...(parsed.noAddress ? { noAddress: true } : {}), ...(parsed.noDerived ? { noDerived: true } : {}),
+        ...guard(at),
       } : undefined;
     }
     if (at.tag === "ExpandedItem") {

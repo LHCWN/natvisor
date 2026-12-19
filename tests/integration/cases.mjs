@@ -52,6 +52,14 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("pair", "pair", [child("a", 65535, "unsigned short"), child("b", -7)]),
     scenario("pair_short", "partial specialization", [child("shortA", 8, "short")]),
     scenario("nested_pair", "pair", [["a", "demo::Box<int>", null], ["b", "demo::Box<demo::Box<int>>", null]]),
+    scenario("template_info", "7", [child("mask", 7, "demo::Info::Values")]),
+    scenario("template_count", '"quoted" raw count=9', [syntheticChild("lit", "9")]),
+    scenario("alias_ptr", '"alias"', [syntheticChild("value", '"alias"')]),
+    scenario("template_cast", '"tmpl"'),
+    scenario("casting", 'hello raw=Mask bytes=[7, 0]', [
+      syntheticChild("text", '"hello"'), syntheticChild("bytes", "[7, 0]"),
+    ]),
+    scenario("array_cast", "abc"),
     scenario("expr", "quotient=-2; remainder=-1; hex=0xfffffff9; compare=false",
       [child("small", 65538), child("wide", 0, "unsigned long long"), child("d", -2), child("r", -1),
         child("lazy", 13), child("conditional unsigned", 4294967289, "unsigned int"), child("or", "true", "bool"), child("and", "false", "bool"), child("narrow", 249, "unsigned char"),
@@ -101,7 +109,9 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("custom_null", "chain"),
     scenario("custom_cycle", "chain", indexed([4, 4, 4])),
     scenario("formatted_custom", "formatted custom", [
-      child("item-0", 1), child("item-1", 2), child("item-2", 3),
+      child("item-0", 1), syntheticChild("lit-0", '"hi"'),
+      child("item-1", 2), syntheticChild("lit-1", '"hi"'),
+      child("item-2", 3), syntheticChild("lit-2", '"hi"'),
     ]),
     scenario("float_math", "3.5; 1.25; 1.5", [
       child("k", 3, "float"), child("n", 1.5, "float"),

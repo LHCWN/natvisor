@@ -24,8 +24,8 @@ const profile = project ? project.id + (stringView ? "-string-view" : live ? "-l
 const directory = resolve(process.env.NATVISOR_ARTIFACTS || join(root, "artifacts", "debuggers", profile));
 const fixture = join(root, "tests", project ? "corpus" : "fixtures");
 const llvmBuild = process.env.NATVISOR_LLVM_BUILD;
-if (llvm && (!llvmBuild || live)) {
-  throw Error("--llvm requires NATVISOR_LLVM_BUILD and currently runs on ELF without launch");
+if (llvm && !llvmBuild) {
+  throw Error("--llvm requires NATVISOR_LLVM_BUILD");
 }
 if (corpusId === "nlohmann-json" && !live) {
   throw Error("nlohmann/json requires --live to initialize its global objects");
@@ -34,7 +34,7 @@ const corpus = project && loadCorpus(project);
 if (corpus && !corpus.source) throw Error(`Missing pinned corpus input ${corpus.path}. See docs/local-testing.md.`);
 const verifyResume = live && !project;
 const targets = process.env.NATVISOR_TARGETS?.split(",") ?? ["gdb", "lldb"];
-const items = project ? corpusCases(project.id, stringView) : expectations(windows, view, stringView);
+const items = project ? corpusCases(project.id, stringView, live) : expectations(windows, view, stringView);
 const timeout = Number(process.env.NATVISOR_TIMEOUT_MS ?? 60_000);
 mkdirSync(directory, { recursive: true });
 

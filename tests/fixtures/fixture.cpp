@@ -42,8 +42,21 @@ namespace demo {
 template<class T> struct Box { T item; };
 template<class T, class U> struct Pair { T a; U b; };
 using Number = Box<int>;
+struct Info { enum Values : unsigned long long { Mask = 7, Shift = 2 }; Values mark; };
+template<class T> struct TemplateInfo { T value; };
+template<class T, int N> struct TemplateCount { T value; };
+template<class T> struct AliasPtr { using value_type = T; void *data; };
+template<class T> struct TemplateCast { void *data; };
+struct Casting { const char *text; unsigned raw; };
+struct ArrayCast { char text[4]; };
 }
 demo::Number boxed{24};
+demo::TemplateInfo<demo::Info> template_info{demo::Info{demo::Info::Values::Mask}};
+demo::TemplateCount<int, 9> template_count{5};
+demo::AliasPtr<char> alias_ptr{const_cast<void *>(static_cast<const void *>("alias"))};
+demo::TemplateCast<char> template_cast{const_cast<void *>(static_cast<const void *>("tmpl"))};
+demo::Casting casting{"hello", 7};
+demo::ArrayCast array_cast{"abc"};
 demo::Box<short> special{15};
 demo::Box<demo::Box<int>> nested_box{{51}};
 demo::Pair<unsigned short, int> pair{65535, -7};

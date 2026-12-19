@@ -1,7 +1,7 @@
 import type { DisplayPart, Expression, Format, FormattedExpression } from "../model.js";
 import { InputError } from "./types.js";
 
-const tokens = /\s*(0[xX][0-9a-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?|\d+[eE][+-]?\d+[fFlL]?|\d+[uUlL]*|\$[A-Za-z_]\w*|[A-Za-z_]\w*|->|::|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[()[\].,+*/%<>!~&|^?:-])/uy;
+const tokens = /\s*(0[xX][0-9a-fA-F]+[uUlL]*|0[bB][01]+[uUlL]*|(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?[fFlL]?|\d+[eE][+-]?\d+[fFlL]?|\d+[uUlL]*|"(?:\\.|[^"\\])*"|\$[A-Za-z_]\w*|[A-Za-z_]\w*|->|::|\+\+|--|<<|>>|<=|>=|==|!=|&&|\|\||[()[\].,+*/%<>!~&|^?:-])/uy;
 const floatLiteral = /^(?:(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|\d+[eE][+-]?\d+)([fFlL]?)$/u;
 const functionCastTypes: Readonly<Record<string, string>> = {
   bool: "bool", char: "char", signed: "int", unsigned: "unsigned int", short: "short", int: "int",
@@ -42,8 +42,220 @@ const stringFormats = ["s", "s8", "su", "s32", "sb", "s8b", "sub", "s32b"];
 const numericFormats = ["x", "X", "xb", "Xb", "o", "b", "bb", "d", "g", "e", "f", "en"];
 const formats = new Set<string>([...numericFormats, ...stringFormats, "na", "nd"]);
 const formatAliases: Readonly<Record<string, string>> = { h: "x", H: "X", hb: "xb", Hb: "Xb" };
+
+interface FormatToken {
+  readonly format?: Format;
+  readonly noAddress: boolean;
+  readonly noDerived: boolean;
+}
+
+function decodeFormatToken(token: string): FormatToken | undefined {
+  const direct = formatAliases[token] ?? token;
+  if (formats.has(direct)) {
+    return { format: direct as Format, noAddress: false, noDerived: false };
+  }
+  let rest = token;
+  let noAddress = false;
+  let noDerived = false;
+  while (rest) {
+    if (rest.startsWith("na")) {
+      noAddress = true;
+      rest = rest.slice(2);
+    } else if (rest.startsWith("nd")) {
+      noDerived = true;
+      rest = rest.slice(2);
+    } else {
+      break;
+    }
+  }
+  if (!rest) return { noAddress, noDerived };
+  const base = formatAliases[rest] ?? rest;
+  if (!formats.has(base) || base === "na" || base === "nd") return undefined;
+  return { format: base as Format, noAddress, noDerived };
+}
 export const viewName = /^[A-Za-z_][A-Za-z_0-9-]*$/u;
-const basicType = /^(?:bool|(?:unsigned|signed)(?: char| short(?: int)?| int| long(?: long)?(?: int)?)?|short(?: int)?|int|long(?: long)?(?: int)?|char|wchar_t|char16_t|char32_t|float|double|void|size_t|ptrdiff_t|\$T[1-9]\d{0,2})(?: \*)*$/u;
+const typeIdentifier = /^(?:[A-Za-z_]\w*|\$T[1-9]\d*)$/u;
+const builtinKeywords = new Set([
+  "signed", "unsigned", "short", "long", "int", "char", "bool", "void", "float",
+  "double", "wchar_t", "char16_t", "char32_t", "size_t", "ptrdiff_t",
+]);
+const literalInteger = /^(?:0[xX][0-9a-fA-F]+|0[bB][01]+|0[0-7]*|[1-9]\d*)(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?$/u;
+
+function normalizeBuiltin(words: readonly string[]): string | undefined {
+  const joined = words.join(" ");
+  const clean = joined === "signed char" || joined.startsWith("signed char ") ? joined
+    : joined.replace(/^signed(?=$| \*)/u, "int").replace(/^signed /u, "")
+      .replace(/\b(short|long(?: long)?) int\b/u, "$1");
+  return clean === "void" || builtinScalarTypes.has(clean) ? clean : undefined;
+}
+
+interface ParsedType {
+  readonly type: string;
+  readonly next: number;
+  readonly definite: boolean;
+}
+
+function parseTemplateConstant(tokens: readonly string[], start: number): { text: string; next: number } | undefined {
+  const allowed = /^(?:[A-Za-z_]\w*|\$T[1-9]\d*|\d+|0[xX][0-9a-fA-F]+|::|\*|&|\+|-|\.|~|!)$/u;
+  let depth = 0;
+  let index = start;
+  const parts: string[] = [];
+  for (; index < tokens.length; index++) {
+    const token = tokens[index];
+    if (token === undefined) break;
+    if (token === "<") {
+      depth++;
+      parts.push(token);
+      continue;
+    }
+    if (token === ">") {
+      if (depth === 0) break;
+      depth--;
+      parts.push(token);
+      continue;
+    }
+    if (token === "," && depth === 0) break;
+    if (!allowed.test(token) && !token.startsWith('"')) return undefined;
+    parts.push(token);
+  }
+  if (!parts.length || index === start) return undefined;
+  const text = parts.join(" ").replace(/\s*::\s*/gu, "::")
+    .replace(/\s*<\s*/gu, "<").replace(/\s*>\s*/gu, ">")
+    .replace(/\s*,\s*/gu, ", ");
+  return { text, next: index };
+}
+
+function parseTemplateArguments(tokens: readonly string[], start: number): { text: string; next: number } | undefined {
+  if (tokens[start] !== "<") return undefined;
+  let index = start + 1;
+  if (tokens[index] === ">") return { text: "<>", next: index + 1 };
+  const args: string[] = [];
+  for (;;) {
+    if (index >= tokens.length) return undefined;
+    const parsed = parseTypeAt(tokens, index);
+    if (parsed && (tokens[parsed.next] === "," || tokens[parsed.next] === ">")) {
+      args.push(parsed.type);
+      index = parsed.next;
+    } else {
+      const constant = parseTemplateConstant(tokens, index);
+      if (!constant) return undefined;
+      args.push(constant.text);
+      index = constant.next;
+    }
+    if (tokens[index] === ",") {
+      index++;
+      continue;
+    }
+    if (tokens[index] === ">") {
+      index++;
+      return { text: "<" + args.join(", ") + ">", next: index };
+    }
+    return undefined;
+  }
+}
+
+function parseTypeAt(tokens: readonly string[], start: number): ParsedType | undefined {
+  let index = start;
+  const qualifiers: string[] = [];
+  while (tokens[index] === "const" || tokens[index] === "volatile") {
+    qualifiers.push(tokens[index] ?? "");
+    index++;
+  }
+  const first = tokens[index];
+  if (first === undefined) return undefined;
+  let base: string;
+  let definite = qualifiers.length > 0;
+  if (builtinKeywords.has(first)) {
+    const words: string[] = [];
+    while (index < tokens.length) {
+      const token = tokens[index];
+      if (token === undefined || !builtinKeywords.has(token)) break;
+      words.push(token);
+      index++;
+    }
+    const normalized = normalizeBuiltin(words);
+    if (!normalized) return undefined;
+    base = normalized;
+    definite = true;
+  } else {
+    const prefix = tokens[index] === "::" ? "::" : "";
+    if (prefix) {
+      index++;
+      definite = true;
+    }
+    const segments: string[] = [];
+    for (;;) {
+      const token = tokens[index];
+      if (token === undefined || !typeIdentifier.test(token)) return undefined;
+      index++;
+      let segment = token;
+      if (tokens[index] === "<") {
+        const args = parseTemplateArguments(tokens, index);
+        if (!args) return undefined;
+        segment += args.text;
+        index = args.next;
+        definite = true;
+      }
+      segments.push(segment);
+      if (tokens[index] === "::") {
+        index++;
+        definite = true;
+        continue;
+      }
+      break;
+    }
+    if (!segments.length) return undefined;
+    if (segments.length > 1) definite = true;
+    base = prefix + segments.join("::");
+  }
+  const stars: string[] = [];
+  while (index < tokens.length) {
+    const token = tokens[index];
+    if (token === "*" || token === "&" || token === "&&") {
+      stars.push(token);
+      index++;
+      definite = true;
+    } else if (token === "const" || token === "volatile") {
+      index++;
+      definite = true;
+    } else if (token === "[" || token === "]") {
+      return undefined;
+    } else {
+      break;
+    }
+  }
+  if (index !== tokens.length) return undefined;
+  let type = qualifiers.length ? qualifiers.join(" ") + " " + base : base;
+  for (const star of stars) type += " " + star;
+  return { type, next: index, definite };
+}
+
+function decodeStringLiteral(token: string): string {
+  let text = "";
+  for (let index = 1; index < token.length - 1; index++) {
+    const character = token[index];
+    if (character !== "\\") {
+      text += character;
+      continue;
+    }
+    const escaped = token[++index];
+    if (escaped === undefined) throw new InputError("NV_EXPRESSION", "Unterminated string literal");
+    const escapes: Readonly<Record<string, string>> = {
+      "\\": "\\", '"': '"', "'": "'", n: "\n", r: "\r", t: "\t", "0": "\0",
+    };
+    if (!Object.hasOwn(escapes, escaped)) {
+      throw new InputError("NV_EXPRESSION", "Unsupported string escape in " + JSON.stringify(token));
+    }
+    text += escapes[escaped] ?? "";
+  }
+  return text;
+}
+
+function startsOperand(token: string | undefined): boolean {
+  if (token === undefined) return false;
+  return /^[A-Za-z_$]/u.test(token) || /^[\d."]/u.test(token) ||
+    ["(", "!", "~", "::"].includes(token);
+}
 
 export type ResolveIntrinsic = (name: string) => string | undefined;
 
@@ -76,15 +288,19 @@ export function parseExpression(
   function fail(message: string): never {
     throw new InputError("NV_EXPRESSION", `${message} in ${JSON.stringify(text)}`);
   }
-  function readType(start: number): { type: string; end: number } | undefined {
-    const end = stream.indexOf(")", start);
-    if (end === -1) return undefined;
-    const type = stream.slice(start, end).join(" ");
-    if (!basicType.test(type) || type === "void") return undefined;
-    const clean = type === "signed char" || type.startsWith("signed char ") ? type
-      : type.replace(/^signed(?=$| \*)/u, "int").replace(/^signed /u, "")
-        .replace(/\b(short|long(?: long)?) int\b/u, "$1");
-    return { type: clean, end };
+  function readType(start: number): { type: string; end: number; definite: boolean } | undefined {
+    let end = start;
+    while (end < stream.length && stream[end] !== ")") end++;
+    if (end >= stream.length) return undefined;
+    const expanded: string[] = [];
+    for (const token of stream.slice(start, end)) {
+      if (token === ">>") expanded.push(">", ">");
+      else if (token === "<<") expanded.push("<", "<");
+      else if (token !== undefined) expanded.push(token);
+    }
+    const parsed = parseTypeAt(expanded, 0);
+    if (!parsed) return undefined;
+    return { type: parsed.type, end, definite: parsed.definite };
   }
   function prefix(): Expression {
     const token = stream[cursor++];
@@ -92,7 +308,7 @@ export function parseExpression(
     if (token === "sizeof") {
       expect("(");
       const result = readType(cursor);
-      if (!result) return fail("sizeof supports explicit built-in types and template type parameters");
+      if (!result) return fail("sizeof requires a type name");
       cursor = result.end + 1;
       return { kind: "sizeof", type: result.type };
     }
@@ -103,7 +319,7 @@ export function parseExpression(
     let expression: Expression;
     if (token === "(") {
       const cast = readType(cursor);
-      if (cast) {
+      if (cast && (cast.definite || startsOperand(stream[cast.end + 1]))) {
         cursor = cast.end + 1;
         return { kind: "cast", type: cast.type, object: prefix() };
       }
@@ -120,8 +336,24 @@ export function parseExpression(
         return fail("Invalid integer literal");
       }
       expression = { kind: "integer", text: token };
+    } else if (token.startsWith('"')) {
+      expression = { kind: "string", text: decodeStringLiteral(token) };
     } else if (token === "true" || token === "false") {
       expression = { kind: "bool", value: token === "true" };
+    } else if (/^\$T[1-9]\d*$/u.test(token)) {
+      if (peek() === "::") {
+        const parts = [token];
+        while (take("::")) {
+          const next = stream[cursor++];
+          if (!next || !/^[A-Za-z_]\w*$/u.test(next)) return fail("Expected qualified identifier");
+          parts.push(next);
+        }
+        const member = parts.pop();
+        if (member === undefined) return fail("Expected identifier");
+        expression = { kind: "enumerator", scope: parts.join("::"), name: member };
+      } else {
+        expression = { kind: "template", index: Number(token.slice(2)) };
+      }
     } else if (Object.hasOwn(functionCastTypes, token) && peek() === "(") {
       const type = functionCastTypes[token] ?? "";
       cursor++;
@@ -162,10 +394,18 @@ export function parseExpression(
           : expression.kind === "member" && expression.indirect && expression.object.kind === "identifier" &&
             expression.object.name === "this" ? expression.name : undefined;
         const binding = name === undefined ? undefined : resolveIntrinsic?.(name);
-        if (!binding || !take(")")) {
+        if (binding) {
+          if (!take(")")) {
+            throw new InputError("NV_UNSUPPORTED_CALL", "Expected a declared zero-argument intrinsic in " + JSON.stringify(text));
+          }
+          expression = { kind: "intrinsic", binding };
+        } else if (expression.kind === "identifier" && /^[A-Z][A-Za-z_0-9]*$/u.test(expression.name)) {
+          const object = parse(0);
+          expect(")");
+          expression = { kind: "cast", type: expression.name, object };
+        } else {
           throw new InputError("NV_UNSUPPORTED_CALL", "Expected a declared zero-argument intrinsic in " + JSON.stringify(text));
         }
-        expression = { kind: "intrinsic", binding };
       } else {
         return expression;
       }
@@ -193,6 +433,15 @@ export function parseExpression(
     if (take("[")) {
       length = parse(0);
       expect("]");
+    } else {
+      const bare = peek();
+      if (bare !== undefined && /^\d/u.test(bare)) {
+        if (!literalInteger.test(bare)) {
+          throw new InputError("NV_EXPRESSION", "Invalid integer literal in " + JSON.stringify(text));
+        }
+        const token = stream[cursor++];
+        if (token !== undefined) length = { kind: "integer", text: token };
+      }
     }
     let view: string | undefined;
     let separatesFormat = false;
@@ -211,13 +460,19 @@ export function parseExpression(
       separatesFormat = take(",");
     }
     const next = stream[cursor++];
-    const format = next === undefined ? (length ? "array" : undefined) : formatAliases[next] ?? next;
-    if (peek() !== undefined || (separatesFormat && !next) || (next !== undefined && !formats.has(format ?? "")) ||
-        (!format && !view) || (length && (view || (format !== "array" && !stringFormats.includes(format ?? "")))) ||
-        (view && format && format !== "na")) {
+    const decoded = next === undefined ? undefined : decodeFormatToken(next);
+    const format = next === undefined ? (length ? "array" : undefined) : decoded?.format;
+    const noAddress = decoded?.noAddress ?? false;
+    const noDerived = decoded?.noDerived ?? false;
+    if (peek() !== undefined || (separatesFormat && !next) || (next !== undefined && !decoded) ||
+        (!format && !view && !noAddress && !noDerived) ||
+        (length && (view || (format !== "array" && !stringFormats.includes(format ?? ""))))) {
       throw new InputError("NV_FORMAT", "Unsupported format in " + JSON.stringify(text));
     }
-    return { expression, ...(format ? { format: format as Format } : {}), ...(length ? { length } : {}), ...(view ? { view } : {}) };
+    return {
+      expression, ...(format ? { format } : {}), ...(length ? { length } : {}),
+      ...(view ? { view } : {}), ...(noAddress ? { noAddress: true } : {}), ...(noDerived ? { noDerived: true } : {}),
+    };
   }
   if (peek() !== undefined) return fail(`Unexpected '${peek()}'`);
   return { expression };
@@ -236,10 +491,21 @@ export function parseDisplay(
     } else if (ch === "{") {
       if (literal) parts.push(literal);
       literal = "";
-      const end = text.indexOf("}", offset + 1);
-      if (end < 0) throw new InputError("NV_DISPLAY", "Unterminated DisplayString expression");
+      let end = offset + 1;
+      let quoted = false;
+      for (; end < text.length; end++) {
+        const current = text[end];
+        if (quoted) {
+          if (current === "\\") end++;
+          else if (current === '"') quoted = false;
+        } else if (current === '"') {
+          quoted = true;
+        } else if (current === "}") {
+          break;
+        }
+      }
+      if (end >= text.length) throw new InputError("NV_DISPLAY", "Unterminated DisplayString expression");
       const part = parseExpression(text.slice(offset + 1, end), false, resolveIntrinsic, locals);
-      if (part.format === "nd") throw new InputError("NV_FORMAT", "nd is supported only on ExpandedItem");
       parts.push(part);
       offset = end;
     } else if (ch === "}") {

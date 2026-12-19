@@ -13,6 +13,7 @@ _json_quote = lambda text: json.dumps(text, ensure_ascii=False)
 export const lldbValues = String.raw`
 _EXPECTED = (_RenderError,)
 _SYNTHETIC = {}
+_ENUM_TYPES = [None]
 
 
 def _checked(value):
@@ -61,6 +62,25 @@ def _kind(value):
     return _type_kind(_type(value))
 
 
+def _is_array_type(tp):
+    return tp.IsArrayType()
+
+
+def _array_address(value):
+    if not _type(value).IsArrayType():
+        return None
+    address = _checked(value).AddressOf()
+    if address.IsValid():
+        error = lldb.SBError()
+        number = address.GetValueAsUnsigned(error)
+        if error.Success():
+            return number
+    load = _checked(value).GetLoadAddress()
+    if load != lldb.LLDB_INVALID_ADDRESS:
+        return load
+    raise _RenderError("array has no address")
+
+
 def _type_size(tp):
     size = tp.GetByteSize()
     if not tp.IsValid() or not size or tp.GetBasicType() == lldb.eBasicTypeVoid:
@@ -94,11 +114,58 @@ def _integer_base(tp):
     return tp.GetEnumerationIntegerType().GetCanonicalType().GetUnqualifiedType() if _is_enum(tp) else tp
 
 
-def _enum_type(context, name):
-    tp = context.GetTarget().FindFirstType(name).GetCanonicalType().GetUnqualifiedType()
-    if not tp.IsValid() or not _is_enum(tp):
-        raise _RenderError("expected enum type: " + name)
-    return tp
+def _normalize_type_name(name):
+    return re.sub(r"\s+", "", name).replace("2u", "2")
+
+
+def _enum_member(tp, name):
+    for label, number in _enum_members(tp):
+        if label == name:
+            return number
+    return None
+
+
+def _all_enum_types(context):
+    if _ENUM_TYPES[0] is not None:
+        return _ENUM_TYPES[0]
+    target = context.GetTarget()
+    result = []
+    for module_index in range(target.GetNumModules()):
+        types = target.GetModuleAtIndex(module_index).GetTypes(lldb.eTypeClassEnumeration)
+        for index in range(types.GetSize()):
+            tp = types.GetTypeAtIndex(index)
+            if tp.IsValid() and tp.GetTypeClass() == lldb.eTypeClassEnumeration:
+                result.append(tp)
+    _ENUM_TYPES[0] = result
+    return result
+
+
+def _nested_enum_constant(context, scope_type, name):
+    prefix = _normalize_type_name(scope_type.GetName() or "")
+    if not prefix:
+        return None
+    matches = []
+    for candidate in _all_enum_types(context):
+        candidate_name = _normalize_type_name(candidate.GetName() or "")
+        if not candidate_name.startswith(prefix + "::"):
+            continue
+        number = _enum_member(candidate, name)
+        if number is not None:
+            matches.append((candidate, number))
+    return matches[0] if len(matches) == 1 else None
+
+
+def _lookup_enum_constant(context, scope, name):
+    tp = _resolve_scope_type(context, scope)
+    if _is_enum(tp):
+        number = _enum_member(tp, name)
+        if number is not None:
+            return tp, number
+        raise _RenderError("unknown enumerator: " + scope + "::" + name)
+    found = _nested_enum_constant(context, tp, name)
+    if found is not None:
+        return found
+    raise _RenderError("unknown enumerator: " + scope + "::" + name)
 
 
 def _enum_members(tp):
@@ -179,19 +246,231 @@ def _same_pointee(a, b):
     return _pointee(_type(a)) == _pointee(_type(b))
 
 
-def _named_type(context, name):
-    words = name.split()
-    stars = words.count("*")
-    base = " ".join(words[:len(words) - stars])
-    target = context.GetTarget()
-    if base.startswith("$T"):
+def _owner_type(context):
+    if isinstance(context, lldb.SBType):
+        owner = context.GetCanonicalType().GetUnqualifiedType()
+    else:
         owner = _layout_type(context)
-        if owner.IsPointerType():
-            owner = _pointee(owner)
-        tp = owner.GetTemplateArgumentType(int(base[2:]) - 1)
+    if owner.IsPointerType():
+        owner = _pointee(owner)
+    return owner
+
+
+def _scope_parts(name):
+    parts, current, depth, index = [], "", 0, 0
+    while index < len(name):
+        ch = name[index]
+        if ch == "<":
+            depth += 1
+            current += ch
+            index += 1
+        elif ch == ">":
+            depth -= 1
+            current += ch
+            index += 1
+        elif depth == 0 and name.startswith("::", index):
+            parts.append(current)
+            current = ""
+            index += 2
+        else:
+            current += ch
+            index += 1
+    if current or not parts:
+        parts.append(current)
+    return parts
+
+
+def _strip_template(name):
+    position = name.find("<")
+    return name if position < 0 else name[:position]
+
+
+def _lookup_type_name(context, name):
+    tp = context.GetTarget().FindFirstType(name)
+    return tp.GetCanonicalType().GetUnqualifiedType() if tp.IsValid() else None
+
+
+def _base_type_names(tp, depth=0, seen=None):
+    if depth >= _MAX_DEPTH or not tp.IsValid():
+        return []
+    if seen is None:
+        seen = set()
+    key = tp.GetCanonicalType().GetName() or ""
+    if key in seen:
+        return []
+    seen.add(key)
+    names = []
+    for index in range(tp.GetNumberOfDirectBaseClasses()):
+        member = tp.GetDirectBaseClassAtIndex(index)
+        base = member.GetType().GetCanonicalType().GetUnqualifiedType()
+        if base.IsValid():
+            names.append(base.GetName() or "")
+            names.extend(_base_type_names(base, depth + 1, seen))
+    return names
+
+
+def _field_typedef(tp, base, depth=0, seen=None):
+    if depth >= _MAX_DEPTH or not tp.IsValid():
+        return None
+    if seen is None:
+        seen = set()
+    key = tp.GetCanonicalType().GetName() or ""
+    if key in seen:
+        return None
+    seen.add(key)
+    for index in range(tp.GetNumberOfFields()):
+        field = tp.GetFieldAtIndex(index)
+        field_type = field.GetType()
+        label = field_type.GetName() or ""
+        last = label.rsplit("::", 1)[-1] if "::" in label else label
+        if last == base:
+            canonical = field_type.GetCanonicalType().GetUnqualifiedType()
+            if canonical.IsValid():
+                return canonical
+    for index in range(tp.GetNumberOfFields()):
+        field = tp.GetFieldAtIndex(index)
+        if field.GetName():
+            continue
+        nested = field.GetType().GetCanonicalType().GetUnqualifiedType()
+        found = _field_typedef(nested, base, depth + 1, seen)
+        if found is not None:
+            return found
+    for index in range(tp.GetNumberOfDirectBaseClasses()):
+        member = tp.GetDirectBaseClassAtIndex(index)
+        nested = member.GetType().GetCanonicalType().GetUnqualifiedType()
+        found = _field_typedef(nested, base, depth + 1, seen)
+        if found is not None:
+            return found
+    return None
+
+
+def _resolve_owner_type(context, owner, base):
+    owner_name = owner.GetName() or ""
+    if not base.startswith("$T"):
+        try:
+            nested = owner.FindDirectNestedType(base)
+        except Exception:
+            nested = None
+        if nested is not None and nested.IsValid():
+            return nested.GetCanonicalType().GetUnqualifiedType()
+    candidates = []
+    if "::" not in base:
+        candidates.append(owner_name + "::" + base)
+        for base_name in _base_type_names(owner):
+            candidates.append(base_name + "::" + base)
+        parts = _scope_parts(owner_name)
+        stripped = parts[:-1] + [_strip_template(parts[-1])] if parts else []
+        if stripped:
+            candidates.append("::".join(stripped) + "::" + base)
+        for index in range(len(parts) - 1, 0, -1):
+            prefix = "::".join(parts[:index])
+            candidates.append(prefix + "::" + base)
+    for candidate in candidates:
+        found = _lookup_type_name(context, candidate)
+        if found is not None:
+            return found
+    found = _field_typedef(owner, base)
+    if found is not None:
+        return found
+    if base == "value_type":
+        try:
+            types = []
+            for index in range(owner.GetNumberOfTemplateArguments()):
+                if owner.GetTemplateArgumentKind(index) == lldb.eTemplateArgumentKindType:
+                    argument = owner.GetTemplateArgumentType(index)
+                    if argument.IsValid():
+                        types.append(argument)
+            if len(types) == 1:
+                return types[0].GetCanonicalType().GetUnqualifiedType()
+        except Exception:
+            pass
+    return _lookup_type_name(context, base)
+
+
+def _template_argument_type(owner, index):
+    if not owner.IsValid() or index < 1 or index > owner.GetNumberOfTemplateArguments():
+        raise _RenderError("unavailable template argument $T" + str(index))
+    return owner.GetTemplateArgumentKind(index - 1)
+
+
+def _template_type(context, index):
+    owner = _owner_type(context)
+    kind = _template_argument_type(owner, index)
+    if kind != lldb.eTemplateArgumentKindType:
+        raise _RenderError("template parameter $T" + str(index) + " is not a type")
+    tp = owner.GetTemplateArgumentType(index - 1)
+    if not tp.IsValid():
+        raise _RenderError("unavailable template argument $T" + str(index))
+    return tp.GetCanonicalType().GetUnqualifiedType()
+
+
+def _template_value(context, index):
+    owner = _owner_type(context)
+    kind = _template_argument_type(owner, index)
+    if kind == lldb.eTemplateArgumentKindType:
+        raise _RenderError("template parameter $T" + str(index) + " is not a value")
+    value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
+    if not value.IsValid():
+        raise _RenderError("unavailable template argument $T" + str(index))
+    return _checked(value)
+
+
+def _template_label(context, index):
+    owner = _owner_type(context)
+    kind = _template_argument_type(owner, index)
+    if kind == lldb.eTemplateArgumentKindType:
+        tp = owner.GetTemplateArgumentType(index - 1)
+        if not tp.IsValid():
+            raise _RenderError("unavailable template argument $T" + str(index))
+        return tp.GetName() or ""
+    value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
+    if not value.IsValid():
+        raise _RenderError("unavailable template argument $T" + str(index))
+    try:
+        value_kind = _type_kind(_type(value))
+        if value_kind in ("int", "bool"):
+            return str(_integer(value))
+        if value_kind == "float":
+            return str(_float(value))
+        if value_kind == "pointer":
+            return format(_address(value), "#x")
+    except _EXPECTED:
+        pass
+    return value.GetValue() or ""
+
+
+def _resolve_scope_type(context, scope):
+    if scope.startswith("$T"):
+        parts = scope.split("::")
+        match = re.fullmatch(r"\$T([1-9]\d*)", parts[0])
+        if match is None:
+            raise _RenderError("unavailable type: " + scope)
+        tp = _template_type(context, int(match.group(1)))
+        for part in parts[1:]:
+            found = _resolve_owner_type(context, tp, part)
+            if found is None:
+                raise _RenderError("unavailable type: " + scope)
+            tp = found
+        return tp
+    tp = _lookup_type_name(context, scope)
+    if tp is None:
+        tp = _resolve_owner_type(context, _owner_type(context), scope)
+    if tp is None:
+        raise _RenderError("unavailable type: " + scope)
+    return tp
+
+
+def _named_type(context, name):
+    base, stars = _split_type_name(name)
+    if base.startswith("$T"):
+        match = re.fullmatch(r"\$T([1-9]\d*)", base)
+        if match is None:
+            raise _RenderError("invalid template parameter " + base)
+        tp = _template_type(context, int(match.group(1)))
     elif base in ("size_t", "ptrdiff_t"):
         tp = _size_type(context, base == "ptrdiff_t")
     else:
+        target = context.GetTarget()
         if base != "signed char":
             base = base.removeprefix("signed ")
         if base in ("signed", "unsigned"):
@@ -209,14 +488,25 @@ def _named_type(context, name):
             "char32_t": lldb.eBasicTypeChar32, "float": lldb.eBasicTypeFloat,
             "double": lldb.eBasicTypeDouble,
         }
-        if base not in known:
-            raise _RenderError("unavailable type: " + name)
-        tp = target.GetBasicType(known[base])
+        if base in known:
+            tp = target.GetBasicType(known[base])
+        else:
+            tp = _lookup_type_name(context, base) if "::" in base else None
+            if tp is None:
+                tp = _resolve_owner_type(context, _owner_type(context), base)
+            if tp is None:
+                raise _RenderError("unavailable type: " + name)
     if not tp.IsValid():
         raise _RenderError("unavailable type: " + name)
     for _ in range(stars):
         tp = tp.GetPointerType()
     return tp.GetCanonicalType().GetUnqualifiedType()
+
+
+def _read_uint(context, address, width):
+    names = {1: "unsigned char", 2: "unsigned short", 4: "unsigned int", 8: "unsigned long long"}
+    tp = _named_type(context, names.get(width, "unsigned long long"))
+    return _integer(_at_address(context, address, tp))
 
 
 def _size_type(context, signed=False):
@@ -246,7 +536,7 @@ def _make(context, tp, number, name="value"):
                  target.GetByteOrder(), target.GetAddressByteSize())
     if error.Fail():
         raise _RenderError(error.GetCString() or "cannot create scalar data")
-    return _checked(target.CreateValueFromData(name, data, tp))
+    return _checked(context.CreateValueFromData(name, data, tp))
 
 
 def _make_synthetic(parent, depth, view, name, rule_id, summary, children, budget):
@@ -258,7 +548,7 @@ def _make_synthetic(parent, depth, view, name, rule_id, summary, children, budge
     data.SetDataWithOwnership(error, bytes(size), target.GetByteOrder(), target.GetAddressByteSize())
     if error.Fail():
         raise _RenderError(error.GetCString() or "cannot create synthetic child data")
-    value = target.CreateValueFromData(name, data, tp)
+    value = parent.CreateValueFromData(name, data, tp)
     if not value.IsValid():
         raise _RenderError("cannot create synthetic child value")
     entry = (rule_id, summary, children, _raw(parent), depth, view, budget)
@@ -302,6 +592,23 @@ def _make_float(context, tp, number, name="value"):
 
 
 def _item_format_type(tp, specification):
+    if tp is _STRING_LITERAL_TYPE:
+        if specification in _string_formats:
+            return "string"
+        raise _RenderError("string literal requires a string format")
+    if specification in _string_formats:
+        _string_element_type(tp, specification)
+        return "string"
+    if specification == "array":
+        _type_size(_index_type(tp))
+        return "array"
+    if specification == "en":
+        if not _is_enum(tp):
+            raise _RenderError("en requires an enum value")
+        _int_type(tp)
+        return "enum"
+    if specification in ("na", "nd"):
+        return "nested"
     if specification not in ("d", "g", "e", "f"):
         raise _RenderError("unsupported Item format")
     kind = _type_kind(tp)
@@ -324,7 +631,7 @@ def _item_format_type(tp, specification):
 def _format_child(context, value, specification):
     tp = _type(value)
     kind = _item_format_type(tp, specification)
-    if specification == "d":
+    if specification in ("d", "en"):
         return value
     text = _format(context, value, specification)
     if kind == "float":
@@ -419,6 +726,25 @@ def _type_name(value):
     if tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion):
         return tp.GetName()
     return None
+
+
+def _type_names(value):
+    names = []
+    seen = set()
+    def add(tp, depth=0):
+        if depth >= _MAX_DEPTH or not tp.IsValid():
+            return
+        tp = tp.GetCanonicalType().GetUnqualifiedType()
+        if not (tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion)):
+            return
+        label = tp.GetName()
+        if label and label not in seen:
+            seen.add(label)
+            names.append(label)
+        for index in range(tp.GetNumberOfDirectBaseClasses()):
+            add(tp.GetDirectBaseClassAtIndex(index).GetType(), depth + 1)
+    add(_layout_type(value))
+    return names
 `;
 
 export const lldbRegistration = String.raw`
@@ -508,13 +834,16 @@ class _ChildrenProvider:
                     # address. A file-backed bitfield needs its extracted
                     # number, since GetData exposes the backing bytes.
                     if value.GetName() == name:
-                        child = value
+                        if _kind(value) in ("int", "bool", "float", "pointer"):
+                            child = self.value.CreateValueFromData(name, value.GetData(), value.GetType())
+                        else:
+                            child = value
                     elif value.GetLoadAddress() != lldb.LLDB_INVALID_ADDRESS:
-                        child = value.Clone(name)
+                        child = self.value.CreateValueFromAddress(name, value.GetLoadAddress(), value.GetType())
                     elif _kind(value) in ("int", "bool") and _type_size(_type(value)) <= 8:
                         child = _make(self.value, value.GetType(), _integer(value), name)
                     else:
-                        child = self.value.GetTarget().CreateValueFromData(name, value.GetData(), value.GetType())
+                        child = self.value.CreateValueFromData(name, value.GetData(), value.GetType())
                     self.cache[index] = _checked(child)
                     return child
                 except _EXPECTED as error:
@@ -568,6 +897,59 @@ class _SyntheticChild(_ChildrenProvider):
         return () if entry is None else _synthetic_segments(self, entry)
 
 
+def _discover_derived_providers(target):
+    import os
+    rules = [(pattern, rule) for pattern, rule in _RULES if _visible_rule(rule, _DEFAULT_VIEW)]
+    masks = lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion
+    found = {}
+    saved = None
+    devnull = None
+    try:
+        saved = os.dup(2)
+        devnull = os.open(os.devnull, os.O_WRONLY)
+        os.dup2(devnull, 2)
+    except OSError:
+        saved = None
+        devnull = None
+    try:
+        for module_index in range(target.GetNumModules()):
+            types = target.GetModuleAtIndex(module_index).GetTypes(masks)
+            for index in range(types.GetSize()):
+                tp = types.GetTypeAtIndex(index)
+                if not tp.IsValid():
+                    continue
+                tp = tp.GetCanonicalType().GetUnqualifiedType()
+                name = tp.GetName() or ""
+                if not name or any(pattern.fullmatch(name) for pattern, _rule in rules):
+                    continue
+                stack = [tp]
+                seen = set()
+                summary, synthetic = False, False
+                while stack:
+                    current = stack.pop()
+                    key = current.GetCanonicalType().GetName() or ""
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                    for base_index in range(current.GetNumberOfDirectBaseClasses()):
+                        base = current.GetDirectBaseClassAtIndex(base_index).GetType().GetCanonicalType().GetUnqualifiedType()
+                        base_name = base.GetName() or ""
+                        for pattern, rule in rules:
+                            if pattern.fullmatch(base_name):
+                                summary = summary or rule[1] is not None or (len(rule) > 5 and rule[5])
+                                synthetic = synthetic or rule[2] is not None
+                        stack.append(base)
+                if summary or synthetic:
+                    found[name] = (summary, synthetic)
+    finally:
+        if saved is not None:
+            os.dup2(saved, 2)
+            os.close(saved)
+        if devnull is not None:
+            os.close(devnull)
+    return found
+
+
 def _register(debugger, _dictionary):
     # LLDB resolves callbacks by qualified Python name inside its session.
     # Publish them under a stable name independent of the imported filename.
@@ -604,5 +986,17 @@ def _register(debugger, _dictionary):
             synthetic = lldb.SBTypeSynthetic.CreateWithClassName(_REGISTRATION + "._Synthetic", flags)
             if not category.AddTypeSynthetic(specifier, synthetic):
                 raise _RenderError("cannot register LLDB synthetic for " + regex)
+    target = debugger.GetSelectedTarget()
+    if target.IsValid():
+        for type_name, (has_summary, has_synthetic) in _discover_derived_providers(target).items():
+            specifier = lldb.SBTypeNameSpecifier(type_name, False)
+            if has_summary:
+                summary = lldb.SBTypeSummary.CreateWithFunctionName(_REGISTRATION + "._summary", flags)
+                if not category.AddTypeSummary(specifier, summary):
+                    raise _RenderError("cannot register LLDB derived summary for " + type_name)
+            if has_synthetic:
+                synthetic = lldb.SBTypeSynthetic.CreateWithClassName(_REGISTRATION + "._Synthetic", flags)
+                if not category.AddTypeSynthetic(specifier, synthetic):
+                    raise _RenderError("cannot register LLDB derived synthetic for " + type_name)
     category.SetEnabled(True)
 `;

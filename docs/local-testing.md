@@ -47,7 +47,7 @@ NATVISOR_LLDB=/path/to/lldb \
 npm run test:local:corpus
 ```
 
-This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks three `llvm::ArrayRef<int>` lengths and three `llvm::StringRef` values, including an embedded NUL. The checkout's Natvis files are used directly.
+This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the live LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks `llvm::ArrayRef<int>`, `llvm::StringRef` (including an embedded NUL), `llvm::SmallVector`, `llvm::SmallString`, `llvm::PointerIntPair`, and constructs `llvm::Expected`. The live launch is required because the containers use dynamic initialization. The checkout's Natvis files are used directly.
 
 For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries.
 
