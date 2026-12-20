@@ -161,7 +161,7 @@ const cases = [
   [document(type(expand(item("x", 'Name="{dynamic}"')))), "NV_ITEM_NAME"],
   [document(type(expand(item("n", "")))), "NV_ITEM_NAME"],
   [document(type(expand(item("n,x")))), "NV_FORMAT"],
-  [document(type("<StringView>text,na</StringView>")), "NV_FORMAT"],
+  [document(type("<StringView>text,d</StringView>")), "NV_FORMAT"],
   [document(type(expand("<Unknown/>"))), "NV_ELEMENT"],
   [document(type(expand("<ArrayItems/>"))), "NV_STRUCTURE"],
   [document(type(expand("<ArrayItems><Size>1</Size><ValuePointer>p</ValuePointer><ValuePointer>q</ValuePointer></ArrayItems>"))), "NV_STRUCTURE"],
@@ -553,6 +553,66 @@ test("formatted CustomListItems items are emitted with preserved types", () => {
   assert.match(result.code, /yield "value", _format_child\(value, _member\(value, "field"\), "g"\)/);
 });
 
+test("LinkedListItems and TreeItems ValueNode support display names and views", () => {
+  for (const target of ["gdb", "lldb"]) {
+    const list = generate(type(expand(
+      '<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+      '<ValueNode Name="[{value.id}]">value,view(compact)</ValueNode></LinkedListItems>'), "NamedList"), undefined, target);
+    assert.equal(list.status, "success", JSON.stringify(list.diagnostics));
+    assert.match(list.code, /_formatted_item\(value, _member\(node, "value"\), "", None, "compact", depth, label,/);
+    assert.match(list.code, /lambda node: .*_member\(node, "value"\), "id"/);
+    assert.match(list.code, /nodes = _Nodes\(_list_nodes\(/);
+    assert.match(list.code, /lambda i: nodes.get\(i\)\[0\]/);
+
+    const tree = generate(type(expand(
+      '<TreeItems><HeadPointer>root</HeadPointer><LeftPointer>left</LeftPointer><RightPointer>right</RightPointer>' +
+      '<ValueNode Name="[{key}]">_Myval,nd</ValueNode></TreeItems>'), "NamedTree"), undefined, target);
+    assert.equal(tree.status, "success", JSON.stringify(tree.diagnostics));
+    assert.match(tree.code, /_formatted_item\(value, _member\(node, "_Myval"\), "nd", None, None, depth, label,/);
+    assert.match(tree.code, /lambda node: .*_member\(node, "key"\)/);
+    assert.match(tree.code, /nodes = _Nodes\(_tree_nodes\(/);
+    assert.match(tree.code, /lambda i: nodes.get\(i\)\[0\]/);
+  }
+
+  const length = generate(type(expand(
+    '<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+    '<ValueNode>name,[len]s8</ValueNode></LinkedListItems>'), "NamedLength"));
+  assert.equal(length.status, "success", JSON.stringify(length.diagnostics));
+  assert.match(length.code, /_formatted_item\(value, _member\(node, "name"\), "s8", _integer\(_member\(node, "len"\)\)/);
+});
+
+test("ValueNode@Name participates in Optional layout validation", () => {
+  const result = generate(type(expand(
+    '<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+    '<ValueNode Name="{missing}">value</ValueNode></LinkedListItems>'), "NamedOptional", 'Optional="true"'));
+  assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  const validation = /def _validate_0\(value, view, text\):\n([\s\S]*?)\n\n/.exec(result.code)?.[1] ?? "";
+  assert.match(validation, /"missing"/);
+});
+
+test("LinkedListItems ValueNode rejects Condition", () => {
+  const result = generate(type(expand(
+    '<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+    '<ValueNode Condition="ok">value</ValueNode></LinkedListItems>'), "LinkedCondition"));
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE"), JSON.stringify(result.diagnostics));
+});
+
+test("IndexListItems ValueNode accepts item formats, lengths and views", () => {
+  const formatted = generate(type(expand(
+    "<IndexListItems><Size>n</Size><ValueNode>bits[$i],d</ValueNode></IndexListItems>"), "Bits", 'Optional="true"'));
+  assert.equal(formatted.status, "success", JSON.stringify(formatted.diagnostics));
+  assert.match(formatted.code, /_item_format_type\([^\n]+, "d"\)/);
+  assert.match(formatted.code, /_format_child\(value, _index\(_member\(value, "bits"\), _integer\(_make_int\(value, i, /);
+  assert.match(formatted.code, /"d"\)/);
+
+  const viewed = generate(type(expand(
+    "<IndexListItems><Size>n</Size><ValueNode>items[$i],view(compact)</ValueNode></IndexListItems>"), "Viewed"));
+  assert.equal(viewed.status, "success", JSON.stringify(viewed.diagnostics));
+  assert.match(viewed.code, /_formatted_item\(value, _index\(/);
+  assert.match(viewed.code, /"compact", depth, "\[" \+ str\(i\) \+ "\]"/);
+});
+
 test("CustomListItems Item values preserve string, array and view formatting", () => {
   const result = generate(custom(
     '<Item Name="lit">&quot;hi&quot;,s8</Item>' +
@@ -638,6 +698,24 @@ test("Synthetic names and children validate at the frontend", () => {
     assert.ok(result.diagnostics.some(({ code }) => code === expected), JSON.stringify(result.diagnostics));
   }
 });
+test("SmartPointer declarations parse and validate declarative pointer metadata", () => {
+  const xml = type('<SmartPointer Usage="Indexable" DefaultExpansion="false">ptr,na</SmartPointer>' +
+    display("{*ptr}"), "Smart");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.ok(result.coverage.rules[0].supported.includes("SmartPointer"));
+  }
+  const invalidUsage = generate(type('<SmartPointer Usage="Full">ptr</SmartPointer>' + display("ok"), "BadUsage"));
+  assert.equal(invalidUsage.status, "failure");
+  assert.ok(invalidUsage.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE_VALUE"));
+  const invalidFormat = generate(type('<SmartPointer Usage="Minimal">ptr,x</SmartPointer>' + display("ok"), "BadFormat"));
+  assert.equal(invalidFormat.status, "failure");
+  assert.ok(invalidFormat.diagnostics.some(({ code }) => code === "NV_FORMAT"));
+  const metadataOnly = generate(type('<SmartPointer Usage="Minimal">ptr</SmartPointer>', "Iterator"));
+  assert.equal(metadataOnly.status, "success", JSON.stringify(metadataOnly.diagnostics));
+});
+
 test("partial dependency analysis uses view visibility and known scalar casts", () => {
   const xml = [
     type(display("{unsupported()}"), "Child", 'IncludeView="debug"'),
@@ -730,6 +808,36 @@ test("fact-based dependency propagation rechecks targets and reports why", () =>
   assert.match(direct.diagnostics[0].message, /Leaf/);
   assert.match(direct.diagnostics[0].message, /Nested visualization may require an excluded type rule/);
   assert.match(direct.diagnostics[0].message, /"kind":"unary"/);
+});
+
+test("partial dependency facts cover formatted IndexList and list/tree ValueNodes", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(expand("<IndexListItems><Size>n</Size><ValueNode>child,view(compact)</ValueNode></IndexListItems>"), "IndexView"),
+    type(expand('<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+      '<ValueNode Name="[{child}]">value</ValueNode></LinkedListItems>'), "ListName"),
+    type(expand('<TreeItems><HeadPointer>root</HeadPointer><LeftPointer>left</LeftPointer><RightPointer>right</RightPointer>' +
+      '<ValueNode>child,na</ValueNode></TreeItems>'), "TreeNoAddress"),
+    type(display("ok") + expand(""), "Keep"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "skipped", "skipped", "accepted"]);
+});
+
+test("partial dependency facts mark formatted ValueNode lengths scalar", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type(display("{n}") + expand("<IndexListItems><Size>count</Size><ValueNode>bits[$i],[n]s8</ValueNode></IndexListItems>"), "IndexLength"),
+    type(display("{n}") + expand('<LinkedListItems><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer>' +
+      '<ValueNode>name,[n]s8</ValueNode></LinkedListItems>'), "ListLength"),
+    type(display("ok") + expand(""), "Keep"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "accepted", "accepted", "accepted"]);
 });
 
 test("partial dependency facts cover Item views, na, nd and CustomList yield names", () => {
@@ -826,6 +934,19 @@ test("string view is emitted as a text projection and validated independently", 
   assert.ok(generate(xml, { stringView: "yes" }).diagnostics.some(({ code }) => code === "NV_OPTIONS"));
 });
 
+test("StringView accepts no-address modifiers and length-qualified array formats", () => {
+  for (const text of ["text,na", "text,nd", "text,[length]na"]) {
+    const result = generate(type(display("regular") + `<StringView>${text}</StringView>`));
+    assert.equal(result.status, "success", text + " " + JSON.stringify(result.diagnostics));
+    assert.match(result.code, /"s8b"/, text);
+  }
+  const intrinsic = generate(type(display("regular") +
+    '<Intrinsic Name="data" Expression="ptr"/><Intrinsic Name="size" Expression="len"/>' +
+    "<StringView>data(),[size()]na</StringView>"));
+  assert.equal(intrinsic.status, "success", JSON.stringify(intrinsic.diagnostics));
+  assert.match(intrinsic.code, /"s8b"/);
+});
+
 test("qualified, const, alias and template cast types parse", () => {
   const casts = [
     ["(const char*)data", "const char *"],
@@ -899,6 +1020,19 @@ test("bare numeric lengths qualify array expressions", () => {
   for (const text of ["data,08", "data,1LLUu"]) {
     assert.throws(() => parseExpression(text), (error) => error.code === "NV_EXPRESSION", text);
   }
+});
+
+test("length-qualified no-address and no-derived modifiers default to arrays", () => {
+  const length = { kind: "identifier", name: "size" };
+  assert.deepEqual(parseExpression("data,[size]na"), {
+    expression: { kind: "identifier", name: "data" }, format: "array", length, noAddress: true,
+  });
+  assert.deepEqual(parseExpression("data,[size]nd"), {
+    expression: { kind: "identifier", name: "data" }, format: "array", length, noDerived: true,
+  });
+  assert.deepEqual(parseExpression("data,[size]nand"), {
+    expression: { kind: "identifier", name: "data" }, format: "array", length, noAddress: true, noDerived: true,
+  });
 });
 
 test("Item and display values accept string formats, raw lengths and view modifiers", () => {

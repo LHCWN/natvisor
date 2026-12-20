@@ -113,18 +113,19 @@ def _visit(pointer, seen, budget):
     return True
 
 
-def _list_nodes(pointer, next_pointer, evaluate, count, budget):
+def _list_nodes(pointer, next_pointer, evaluate, count, budget, label=None):
     seen = set()
     for index in range(count):
         if not _visit(pointer, seen, budget):
             return
         node = _deref(pointer)
-        yield "[" + str(index) + "]", evaluate(node)
+        text = label(node) if label is not None else "[" + str(index) + "]"
+        yield text, evaluate(node, text)
         if index + 1 < count:
             pointer = next_pointer(node)
 
 
-def _tree_nodes(pointer, left_pointer, right_pointer, evaluate, keep, count, budget):
+def _tree_nodes(pointer, left_pointer, right_pointer, evaluate, keep, count, budget, label=None):
     seen, stack = set(), []
     index = 0
     while index < count:
@@ -139,7 +140,8 @@ def _tree_nodes(pointer, left_pointer, right_pointer, evaluate, keep, count, bud
         if not stack:
             break
         node = stack.pop()
-        yield "[" + str(index) + "]", evaluate(node)
+        text = label(node) if label is not None else "[" + str(index) + "]"
+        yield text, evaluate(node, text)
         index += 1
         if index < count:
             pointer = right_pointer(node)

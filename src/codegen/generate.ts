@@ -1,4 +1,4 @@
-import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, Guard, Rule, GenerationOptions, Synthetic, Target, ViewFilter } from "../model.js";
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, FormattedExpression, Guard, Rule, GenerationOptions, Synthetic, Target, ViewFilter } from "../model.js";
 import { localReinterpretation } from "../frontend/expressions.js";
 import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
@@ -125,36 +125,41 @@ function conditionCheck(expr: Expression, layout = rootLayout): string {
   return "_logical_type(value, " + typeQuery(expr, layout) + ")";
 }
 
-function displayChecks(parts: readonly DisplayPart[]): string[] {
+function displayChecks(parts: readonly DisplayPart[], layout = rootLayout): string[] {
   return parts.flatMap((part) => {
     if (typeof part === "string") return [];
-    const type = typeQuery(part.expression);
+    const type = typeQuery(part.expression, layout);
     const check = part.format && part.format !== "na" ? `_display_type(${type}, ${literal(part.format)})` : type;
-    return [check, ...(part.length ? ["_int_type(" + typeQuery(part.length) + ")"] : [])];
+    return [check, ...(part.length ? ["_int_type(" + typeQuery(part.length, layout) + ")"] : [])];
   });
 }
 
-function renderParts(parts: readonly DisplayPart[]): string {
+function renderParts(parts: readonly DisplayPart[], valueExpr = "value"): string {
+  const render = (expr: Expression) => valueExpr === "value" ? expression(expr) : lower(expr, valueExpr, "value");
   const rendered = parts.map((part) => {
     if (typeof part === "string") return literal(part);
-    const value = expression(part.expression);
+    const value = render(part.expression);
     const view = part.view ? literal(part.view) : "view";
     const noAddress = part.format === "na" || Boolean(part.noAddress);
     if (part.view || part.format === "na" || part.format === "nd" || part.noAddress || part.noDerived) {
       if (part.format && part.format !== "na" && part.format !== "nd") {
-        const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
+        const length = part.length ? "_integer(" + render(part.length) + ")" : "None";
         return "_format(" + ["value", value, literal(part.format), length, view, "depth"].join(", ") + ")";
       }
       return "_nested_summary(" + [value, view, "depth", noAddress ? "False" : "True"].join(", ") + ")";
     }
-    const length = part.length ? "_integer(" + expression(part.length) + ")" : "None";
+    const length = part.length ? "_integer(" + render(part.length) + ")" : "None";
     return "_format(" + ["value", value, literal(part.format ?? ""), length, view, "depth"].join(", ") + ")";
   });
   return rendered.length > 1 ? '"".join((' + rendered.join(", ") + "))" : rendered[0] ?? '""';
 }
 
-function candidateChecks(candidate: Candidate<Expression>, kind?: "size" | "pointer"): string[] {
-  const type = typeQuery(candidate.value);
+function candidateExpression(value: Expression | FormattedExpression): Expression {
+  return "expression" in value ? value.expression : value;
+}
+
+function candidateChecks(candidate: Candidate<Expression | FormattedExpression>, kind?: "size" | "pointer"): string[] {
+  const type = typeQuery(candidateExpression(candidate.value));
   return [kind === "size" ? "_int_type(" + type + ")" : kind === "pointer" ? "_pointer_layout(" + type + ")" : type];
 }
 
@@ -173,20 +178,23 @@ function requiredChecks(item: Guard, valueChecks: readonly string[]): string[] {
   return visible ? checks.map((check) => "(" + check + " if " + visible + " else None)") : checks;
 }
 
-function valueChecks(expr: Expression, format?: Format): string[] {
-  const type = typeQuery(expr);
+function valueChecks(expr: Expression, format?: Format, layout = rootLayout): string[] {
+  const type = typeQuery(expr, layout);
   return [format ? `_item_format_type(${type}, ${literal(format)})` : type];
 }
 
 function formattedItemValue(
   raw: string, format: Format | undefined, length: Expression | undefined, view: string | undefined,
   noAddress: boolean | undefined, noDerived: boolean | undefined, name: string, ruleId: string,
+  valueExpr = "value",
 ): string {
   const scalarFormat = format !== undefined && ["d", "g", "e", "f", "en"].includes(format) &&
     !length && !view && !noAddress && !noDerived;
   if (scalarFormat) return `_format_child(value, ${raw}, ${literal(format)})`;
   if (format || length || view || noAddress || noDerived) {
-    const lengthCode = length ? "_integer(" + expression(length) + ")" : "None";
+    const lengthCode = length
+      ? "_integer(" + (valueExpr === "value" ? expression(length) : lower(length, valueExpr, "value")) + ")"
+      : "None";
     const selected = view ? literal(view) : "None";
     const modifier = noAddress && noDerived ? "nand" : noAddress ? "na" : noDerived ? "nd" : "";
     const specification = format ?? modifier;
@@ -222,14 +230,22 @@ function expansionChecks(item: Expansion): string[] {
     case "index":
       return [
         ...item.sizes.flatMap((entry) => requiredChecks(entry, candidateChecks(entry, "size"))),
-        ...item.values.flatMap((entry) => requiredChecks(entry, candidateChecks(entry, item.kind === "array" ? "pointer" : undefined))),
+        ...item.values.flatMap((entry) => item.kind === "array"
+          ? requiredChecks(entry, candidateChecks(entry, "pointer"))
+          : requiredChecks(entry, [
+            ...valueChecks(entry.value.expression, entry.value.format),
+            ...(entry.value.length ? ["_int_type(" + typeQuery(entry.value.length) + ")"] : []),
+          ])),
       ];
     case "list":
     case "tree": {
       const layout = "_pointer_layout(" + typeQuery(item.head) + ")";
       return [
         ...(item.size ? ["_int_type(" + typeQuery(item.size) + ")"] : []),
-        "_pointer_layout(" + typeQuery(item.next, layout) + ")", typeQuery(item.value, layout),
+        "_pointer_layout(" + typeQuery(item.next, layout) + ")",
+        ...valueChecks(item.value.expression, item.value.format, layout),
+        ...(item.value.length ? ["_int_type(" + typeQuery(item.value.length, layout) + ")"] : []),
+        ...(item.name ? displayChecks(item.name, layout) : []),
         ...(item.right ? ["_pointer_layout(" + typeQuery(item.right, layout) + ")"] : []),
         ...(item.nodeCondition ? [conditionCheck(item.nodeCondition, layout)] : []),
       ];
@@ -259,11 +275,33 @@ function guarded(out: Python, item: Guard, checks: () => readonly string[], body
   else body();
 }
 
-function candidates(out: Python, name: string, list: readonly Candidate<Expression>[], kind: "size" | "pointer" | "index"): void {
-  out.block("def " + name + "(" + (kind === "index" ? "i" : "") + ")", () => {
+function candidates(
+  out: Python, name: string, list: readonly Candidate<Expression | FormattedExpression>[], kind: "size" | "pointer",
+): void {
+  out.block("def " + name + "()", () => {
     for (const entry of list) {
-      guarded(out, entry, () => candidateChecks(entry, kind === "index" ? undefined : kind), () => {
-        out.line("return " + expression(entry.value));
+      guarded(out, entry, () => candidateChecks(entry, kind), () => {
+        out.line("return " + expression(candidateExpression(entry.value)));
+      });
+    }
+    if (list.every(canSkip)) out.line("return None");
+  });
+}
+
+function indexCandidates(out: Python, name: string, list: readonly Candidate<FormattedExpression>[], ruleId: string): void {
+  out.block("def " + name + "(i)", () => {
+    for (const entry of list) {
+      const parsed = entry.value;
+      guarded(out, entry, () => [
+        ...valueChecks(parsed.expression, parsed.format),
+        ...(parsed.length ? ["_int_type(" + typeQuery(parsed.length) + ")"] : []),
+      ], () => {
+        const raw = expression(parsed.expression);
+        const child = formattedItemValue(
+          raw, parsed.format, parsed.length, parsed.view, parsed.noAddress, parsed.noDerived,
+          '"[" + str(i) + "]"', ruleId,
+        );
+        out.line("return " + child);
       });
     }
     if (list.every(canSkip)) out.line("return None");
@@ -415,7 +453,8 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
         const read = `value_${index}`;
         const indexed = item.kind === "index";
         candidates(out, size, item.sizes, "size");
-        candidates(out, read, item.values, indexed ? "index" : "pointer");
+        if (indexed) indexCandidates(out, read, item.values, ctx.ruleId);
+        else candidates(out, read, item.values, "pointer");
         out.line(`size = ${size}()`);
         out.block("if size is not None", () => {
           out.line("count = _count(size)");
@@ -441,17 +480,25 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
       case "list":
       case "tree": {
         const next = `lambda node: ${lower(item.next, "node", "value")}`;
-        const read = `lambda node: ${lower(item.value, "node", "value")}`;
+        const raw = lower(item.value.expression, "node", "value");
+        const read = `lambda node, label: ${formattedItemValue(
+          raw, item.value.format, item.value.length, item.value.view, item.value.noAddress, item.value.noDerived,
+          "label", ctx.ruleId, "node",
+        )}`;
+        const label = item.name ? `lambda node: ${renderParts(item.name, "node")}` : undefined;
         out.line(`count = ${item.size ? `_count(${expression(item.size)})` : "_MAX_CHILDREN"}`);
         out.block("if count", () => {
           out.line(`head = ${expression(item.head)}`);
           if (item.kind === "tree" && item.right) {
             const right = `lambda node: ${lower(item.right, "node", "value")}`;
             const keep = item.nodeCondition ? `lambda node: _truth(${lower(item.nodeCondition, "node", "value")})` : "None";
-            out.line(`yield (count, _Nodes(_tree_nodes(head, ${next}, ${right}, ${read}, ${keep}, count, budget)), None)`);
+            const extra = label ? `, ${label}` : "";
+            out.line(`nodes = _Nodes(_tree_nodes(head, ${next}, ${right}, ${read}, ${keep}, count, budget${extra}))`);
           } else {
-            out.line(`yield (count, _Nodes(_list_nodes(head, ${next}, ${read}, count, budget)), None)`);
+            const extra = label ? `, ${label}` : "";
+            out.line(`nodes = _Nodes(_list_nodes(head, ${next}, ${read}, count, budget${extra}))`);
           }
+          out.line("yield (count, nodes, lambda i: nodes.get(i)[0])");
         });
         break;
       }

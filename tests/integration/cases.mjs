@@ -1,5 +1,6 @@
 const child = (name, value, type = "int") => [name, type, String(value)];
 const indexed = (values) => values.map((value, index) => child(`[${index}]`, value));
+const namedSynthetic = (prefix, values) => values.map((value) => syntheticChild(`${prefix}${value}`, String(value)));
 const syntheticChild = (name, summary, children = []) =>
   [name, "synthetic", summary, ...(children.length ? [children] : [])];
 const scenario = (variable, summary, children = [], extra = {}) => ({ variable, summary, children, ...extra });
@@ -38,13 +39,17 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("empty_index", "reverse 0"),
     scenario("one_index", "reverse 1", indexed([17])),
     scenario("empty_list", "list 0"),
-    scenario("one_list", "list 1", indexed([30])),
-    scenario("list", "list 3", indexed([10, 20, 30])),
-    scenario("cyclic_list", "list 4", indexed([4])),
+    scenario("one_list", "list 1", namedSynthetic("item-", [30])),
+    scenario("list", "list 3", namedSynthetic("item-", [10, 20, 30]), {
+      lookup: syntheticChild("item-30", "30"),
+    }),
+    scenario("cyclic_list", "list 4", namedSynthetic("item-", [4])),
     scenario("empty_tree", "tree"),
-    scenario("tree", "tree", indexed([10, 20, 30])),
-    scenario("leaf_tree", "tree", indexed([10])),
-    scenario("cyclic_tree", "tree", indexed([42])),
+    scenario("tree", "tree", namedSynthetic("tree-", [10, 20, 30]), {
+      lookup: syntheticChild("tree-20", "20"),
+    }),
+    scenario("leaf_tree", "tree", namedSynthetic("tree-", [10])),
+    scenario("cyclic_tree", "tree", namedSynthetic("tree-", [42])),
     scenario("sentinel_tree", "tree"),
     scenario("boxed", "bytes=4", [child("item", 24)]),
     scenario("special", "specialized", [child("short", 15, "short")]),

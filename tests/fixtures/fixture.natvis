@@ -31,19 +31,19 @@
   </Type>
   <Type Name="IndexList">
     <DisplayString>reverse {size}</DisplayString>
-    <Expand><IndexListItems><Size>size</Size><ValueNode>values[size - $i - 1]</ValueNode></IndexListItems></Expand>
+    <Expand><IndexListItems><Size>size</Size><ValueNode>values[size - $i - 1],d</ValueNode></IndexListItems></Expand>
   </Type>
   <Type Name="List">
     <DisplayString>list {size}</DisplayString>
     <Expand><LinkedListItems>
-      <Size>size</Size><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer><ValueNode>value</ValueNode>
+      <Size>size</Size><HeadPointer>head</HeadPointer><NextPointer>next</NextPointer><ValueNode Name="item-{value}">value,nd</ValueNode>
     </LinkedListItems></Expand>
   </Type>
   <Type Name="Tree">
     <DisplayString>tree</DisplayString>
     <Expand><TreeItems>
       <HeadPointer>root</HeadPointer><LeftPointer>left</LeftPointer><RightPointer>right</RightPointer>
-      <ValueNode Condition="!sentinel">value</ValueNode>
+      <ValueNode Condition="!sentinel" Name="tree-{value}">value,nd</ValueNode>
     </TreeItems></Expand>
   </Type>
   <Type Name="demo::Box&lt;*&gt;">

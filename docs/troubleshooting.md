@@ -17,12 +17,12 @@ These examples were observed with the original files. Line numbers refer to the 
 | Installed Microsoft STL `std::array<*,*>`, line 1145 | The size expression uses `$T2` as a non-type template value, which is now accepted; remaining exclusions depend on other unsupported constructs in the same file. |
 | Installed Microsoft STL `std::optional<*>`, line 126 | The display uses an unformatted substitution of the contained value. Its template argument can be an aggregate and require a rule excluded from partial generation, so the outer rule reports `NV_DEPENDENCY`. |
 | Installed Microsoft STL `std::vector<*>`, line 1266 | The generic rule has a dependency on an excluded overlapping specialization. Returning the generic view for all instances could change rule selection, so partial mode reports `NV_DEPENDENCY` and excludes that rule too. |
-| Installed Microsoft STL `std::unique_ptr<*>`, line 295 | The rule uses `SmartPointer`, which has dedicated debugger behavior outside the implemented subset. |
-| Installed Microsoft STL `std::tuple<*>`, lines 84 and 103 | Views and class-relative casts such as `_Mybase::_Mybase` are now supported by the expression grammar and lookup, but the pinned STL input has not been re-measured in this environment. |
+| Installed Microsoft STL `std::unique_ptr<*>`, line 295 | `SmartPointer` declarations are now parsed and validated, but the corresponding debugger expansion behavior is not yet emitted. |
+| Installed Microsoft STL `std::tuple<*>`, lines 84 and 103 | The rules use `(void)<expr>, true` conditions, which still report `NV_FORMAT`, and duplicate generic specializations without precedence report `NV_TYPE_CONFLICT`. Class-relative casts such as `_Mybase::_Mybase` are supported. |
 
 An imported formatter still requires the intended layout. The Microsoft STL file describes MSVC's standard library. A `std::vector<int>` built using libstdc++ or libc++ has a different layout even when its spelling is the same. The isolated MSVC test therefore verifies translation and formatter registration. Its object-level PDB profile remains pending.
 
-The two debuggers offer different UI features. Natvisor projects `StringView` to a summary and selects views through a generation option. It also bounds custom loops and rejects assignments outside formatter-local variables. Global or parameterized intrinsics, graphical visualizers, and arbitrary C++ evaluation remain outside the supported subset. See the [compatibility matrix](compatibility.md).
+The two debuggers offer different UI features. Natvisor projects `StringView` to a summary and selects views through a generation option. It also bounds custom loops and rejects assignments outside formatter-local variables. Global and parameterized expression-defined Intrinsics remain unsupported and are tracked in the [1.0.0 roadmap](roadmap.md#road-to-100). Graphical visualizers, arbitrary C++ evaluation, debugger function calls, and proprietary callbacks are explicit limitations; see the [explicit limitations](compatibility.md#explicit-limitations).
 
 ## Debugger and environment failures
 

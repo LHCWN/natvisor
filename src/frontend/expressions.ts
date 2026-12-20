@@ -476,9 +476,15 @@ export function parseExpression(
     }
     const next = stream[cursor++];
     const decoded = next === undefined ? undefined : decodeFormatToken(next);
-    const format = next === undefined ? (length ? "array" : undefined) : decoded?.format;
-    const noAddress = decoded?.noAddress ?? false;
-    const noDerived = decoded?.noDerived ?? false;
+    const explicit = decoded?.format;
+    const modifierOnly = explicit === "na" || explicit === "nd";
+    const format = next === undefined
+      ? (length ? "array" : undefined)
+      : modifierOnly
+        ? (length ? "array" : explicit)
+        : explicit ?? (length ? "array" : undefined);
+    const noAddress = Boolean(decoded?.noAddress) || (Boolean(length) && explicit === "na");
+    const noDerived = Boolean(decoded?.noDerived) || (Boolean(length) && explicit === "nd");
     if (peek() !== undefined || (separatesFormat && !next) || (next !== undefined && !decoded) ||
         (!format && !view && !noAddress && !noDerived) ||
         (length && (view || (format !== "array" && !stringFormats.includes(format ?? ""))))) {

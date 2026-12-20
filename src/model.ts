@@ -146,7 +146,7 @@ export type Expansion =
   | ({
       readonly kind: "array" | "index";
       readonly sizes: readonly Candidate<Expression>[];
-      readonly values: readonly Candidate<Expression>[];
+      readonly values: readonly Candidate<FormattedExpression>[];
     } & Guard)
   | ({
       readonly kind: "list" | "tree";
@@ -154,8 +154,9 @@ export type Expansion =
       readonly head: Expression;
       readonly next: Expression;
       readonly right?: Expression;
-      readonly value: Expression;
+      readonly value: FormattedExpression;
       readonly nodeCondition?: Expression;
+      readonly name?: readonly DisplayPart[];
     } & Guard);
 
 export interface TypePattern {
@@ -163,6 +164,14 @@ export interface TypePattern {
   readonly template: boolean;
   readonly arguments: readonly (TypePattern | "*")[];
   readonly following?: TypePattern;
+}
+
+export interface SmartPointer extends Guard {
+  readonly usage: "Minimal" | "Indexable";
+  readonly defaultExpansion: boolean;
+  readonly expression: Expression;
+  readonly noAddress: boolean;
+  readonly noDerived: boolean;
 }
 
 export interface Intrinsic {
@@ -179,6 +188,7 @@ export interface Rule extends Location, ViewFilter {
   readonly pattern: TypePattern | null;
   readonly alternatives: readonly (TypePattern | null)[];
   readonly intrinsics: readonly Intrinsic[];
+  readonly smartPointers: readonly SmartPointer[];
   readonly displays: readonly Display[];
   readonly stringViews: readonly Display[];
   readonly expansion?: readonly Expansion[];

@@ -147,7 +147,11 @@ function scalarExpressions(rule: Rule): Set<string> {
         case "index":
           for (const entry of item.sizes) markScalar(entry.value, scalar);
           for (const entry of item.values) {
-            if (item.kind === "array") markScalar(entry.value, scalar);
+            if (entry.value.length) markScalar(entry.value.length, scalar);
+            if (item.kind === "array") markScalar(entry.value.expression, scalar);
+            else if (entry.value.format && ["d", "g", "e", "f", "en"].includes(entry.value.format)) {
+              markScalar(entry.value.expression, scalar);
+            }
           }
           break;
         case "list":
@@ -156,6 +160,10 @@ function scalarExpressions(rule: Rule): Set<string> {
           markScalar(item.head, scalar);
           markScalar(item.next, scalar);
           if (item.right) markScalar(item.right, scalar);
+          if (item.value.length) markScalar(item.value.length, scalar);
+          if (item.value.format && ["d", "g", "e", "f", "en"].includes(item.value.format)) {
+            markScalar(item.value.expression, scalar);
+          }
           if (item.nodeCondition) markCondition(item.nodeCondition, scalar);
           break;
         case "item":
@@ -414,6 +422,18 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
       } else if (item.kind === "item") {
         addItem(item.value, item.format, item.view, item.noAddress, item.noDerived,
           intersectFilters(owner, item), conditions);
+      } else if (item.kind === "array" || item.kind === "index") {
+        const scope = intersectFilters(owner, item);
+        for (const entry of item.values) {
+          addItem(entry.value.expression, entry.value.format, entry.value.view,
+            entry.value.noAddress, entry.value.noDerived,
+            intersectFilters(scope, entry), withCondition(conditions, entry));
+        }
+      } else if (item.kind === "list" || item.kind === "tree") {
+        const scope = intersectFilters(owner, item);
+        addItem(item.value.expression, item.value.format, item.value.view,
+          item.value.noAddress, item.value.noDerived, scope, conditions);
+        if (item.name) addDisplay({ parts: item.name }, scope, conditions);
       } else if (item.kind === "custom") {
         visitStatements(item.statements, intersectFilters(owner, item), conditions);
       }

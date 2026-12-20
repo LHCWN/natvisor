@@ -1,6 +1,6 @@
 {
   "gdb": {
-    "sha256": "e3452f7b674e5450bc98b233fa32c0eb4cbc4b47f573f285e8f977daa3c3b62a",
+    "sha256": "02ae6c6627c2eafa6528c67454c6f8b394a4d5d4738d9bc66cd303394178f2cb",
     "coverage": {
       "schemaVersion": 1,
       "libraryVersion": "0.3.0",
@@ -40,7 +40,7 @@
     }
   },
   "lldb": {
-    "sha256": "08b341ede3bfccb9b61ba76d2fe46e142c9e37390be78baca9364b27a02aae9e",
+    "sha256": "47bbb15c41685dc2487c52ea4b865db67b2b8407f968c5fb329d7df196e774fd",
     "coverage": {
       "schemaVersion": 1,
       "libraryVersion": "0.3.0",

@@ -1,5 +1,23 @@
 # Compatibility roadmap
 
+## Road to 1.0.0
+
+Version 1.0.0 targets maximal Natvis coverage within the text summary and child-tree model of GDB and LLDB pretty printers. Debugger-UI features that cannot be represented there are listed under [explicit limitations](compatibility.md#explicit-limitations).
+
+Priority work:
+
+1. **Natvis language parity.** Support `Inheritable` type matching and `AlternativeType@Inheritable`, `SmartPointer` expansions, parameterized `Intrinsic` declarations and metadata (`Id`, `SourceId`, `LanguageId`, `ReturnType`), and the remaining container/view gaps (conditional value-node selectors, non-type template values, and string/item format modifiers). Define deterministic precedence or explicit ambiguity diagnostics for duplicate specializations without blocking unrelated rules.
+2. **Microsoft STL corpus.** Raise the installed STL accepted-rule count from 81 of 242 toward complete in-scope coverage, report every remaining rule by explicit diagnostic, validate the pinned `vs-2022-17.14` input in CI when available, and verify `vector`, `array`, and `optional` fixtures under MSVC x64/PDB with LLDB PDB and Visual Studio Watch where the environment permits.
+3. **Other corpus runtime verification.** Add a Clang object fixture for `clang::Type` dispatch views and declaration families; resolve the pinned LLVM `Expected`/`PointerUnionMembers` layout mismatches and widen live fixture coverage; keep GLM and nlohmann/json checks green.
+4. **Release readiness.** Keep strict and partial diagnostics explicit with no silent exclusions, keep unit, golden, consumer, GDB/LLDB, and native-Windows checks green, publish measured corpus totals, and stabilize the public API for 1.0.0.
+
+1.0.0 exit criteria:
+
+- every rule in the pinned corpora is accepted or excluded with an explicit diagnostic naming the unsupported construct or dependency;
+- all in-scope Natvis features listed above are implemented and documented;
+- the planned GDB/LLDB and MSVC/PDB fixture profiles pass where the environment permits;
+- the explicit limitations are the only non-diagnosed gaps.
+
 ## GLM corpus
 
 The initial run on GLM revision `6f14f4792a0cde5d0cf2c910506724d61cb95834` accepted 0 of 27 original rules on each backend. The table groups the rules by their original reasons for exclusion. Each rule is counted once, even when it reported multiple diagnostics.
@@ -37,6 +55,8 @@ Implemented:
 5. **Declarative calls.** `getName()` and `getOpcodeName(...)` parse as declarative calls without debuggee evaluation. `getOpcodeName` is resolved from a static opcode table; `getName()` reads the LLVM value-name map through debugger metadata without inferior calls. Both are exercised by the GDB and LLDB fixtures.
 6. **Runtime verification.** The live LLVM fixture exercises `SmallVector`, `SmallString`, `PointerIntPair`, `ArrayRef`, and `StringRef` in GDB and LLDB in ordinary and `StringView` modes. It also constructs `llvm::Expected`; runtime formatting for `Expected` and `PointerUnionMembers` remains blocked by layout mismatches in the pinned Natvis (`TStorage.buffer`/`ErrorStorage.buffer` and `Val.Value.Data` do not match the pinned headers).
 
+Remaining 1.0.0 work: resolve or document the pinned `Expected`/`PointerUnionMembers` layout mismatches and extend live fixture coverage to representative values and instructions.
+
 ## Clang corpus
 
 The pinned Clang Natvis at the same revision translates 96 of 96 rules per backend (100%) in partial mode. A trailing missing `}` in the `clang::ParsedTemplateArgument` DisplayString is recovered by closing the parsed expression at the end of the text and recording one `NV_DISPLAY` warning; strict mode still rejects malformed input and the parser only recovers when the expression itself parses. Qualified, `const`, class-relative, typedef, and template cast types, nested enum/bitfield/member expressions, string literals, combined format modifiers, view+format forms, and Item formats are supported.
@@ -44,20 +64,24 @@ The pinned Clang Natvis at the same revision translates 96 of 96 rules per backe
 Plan:
 
 1. **Object fixture.** Add a Clang object fixture with `clang::Type` and declaration instances (or representative layout fixtures) and verify selected views in GDB and LLDB; until then the corpus report remains translation-only.
+2. **Runtime layout checks.** Exercise the recovered `ParsedTemplateArgument` display and representative declaration views at runtime, recording any layout mismatch explicitly instead of leaving translation-only claims.
 
 Exit criterion: the pinned Clang Natvis reaches a measured accepted-rule total with explicit diagnostics for every remaining exclusion, and the fixture verifies representative type and declaration views in both debuggers.
 
 ## Microsoft STL corpus
 
-The installed Visual Studio 2022 MSVC 14.43 STL Natvis (`2c660e29...`) currently translates 81 of 242 rules per backend (33.5%). Current diagnostics are `NV_DEPENDENCY` (104), `NV_EXPRESSION` (41), `NV_ELEMENT` (29), `NV_ATTRIBUTE` (14), `NV_FORMAT` (10), `NV_UNSUPPORTED_CALL` (9), `NV_TYPE_CONFLICT` (6), `NV_VIEW` (1), and `NV_INTRINSIC_LIMIT` (1). The pinned `vs-2022-17.14` checkout remains blocked.
+The installed Visual Studio 2022 MSVC 14.43 STL Natvis (`2c660e29...`) translated 81 of 242 rules per backend (33.5%) in the earlier measurement. Its previous diagnostics were `NV_DEPENDENCY` (104), `NV_EXPRESSION` (41), `NV_ELEMENT` (29), `NV_ATTRIBUTE` (14), `NV_FORMAT` (10), `NV_UNSUPPORTED_CALL` (9), `NV_TYPE_CONFLICT` (6), `NV_VIEW` (1), and `NV_INTRINSIC_LIMIT` (1). The pinned `vs-2022-17.14` checkout remains blocked.
+
+A pinned Microsoft STL Natvis snapshot from commit `1f6e5b16ec02216665624c1e762f3732605cf2b4` (SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`) currently translates 103 of 238 rules per backend in partial mode. Diagnostics are `NV_DEPENDENCY` (121), `NV_ATTRIBUTE` (12), `NV_UNSUPPORTED_CALL` (7), `NV_EXPRESSION` (7), `NV_TYPE_CONFLICT` (6), `NV_FORMAT` (5), `NV_ELEMENT` (4), and `NV_INTRINSIC_LIMIT` (1). This snapshot includes the recently added `SmartPointer` declaration validation, length-qualified `na`/`nd` and `StringView` handling, formatted `ValueNode` expressions, and `ValueNode@Name`/view support; formatted `ValueNode` and name dependencies are now included in partial-mode exclusion propagation.
 
 Plan:
 
-1. **SmartPointer expansion.** Implement Natvis `SmartPointer` for `unique_ptr`, `shared_ptr`, `weak_ptr`, and iterator specializations with `Minimal` and `Indexable` usage, preserving target pointer types and named/string formats. This accounts for the largest `NV_ELEMENT` group.
-2. **Class-relative casts and base-chain access.** Support casts such as `(_Mybase *)this`, nested `_Mybase::_Mybase` qualification in debugger type lookup, `*((_Mybase *)this)->...`, and `void` casts used by `std::tuple`; these drive many `NV_EXPRESSION` and `NV_UNSUPPORTED_CALL` cases.
-3. **Intrinsic metadata and call scope.** Accept/validate Intrinsic metadata attributes (`Id`, `SourceId`, `LanguageId`, `ReturnType`) when they do not change semantics, report unsupported constructs explicitly, and address the expansion budget/recursion behavior for `std::chrono::time_point` intrinsics.
-4. **Container and collection rules.** Cover `ValueNode@Name`, conditional/value-node views, `std::array` `$T2` non-type template values, `std::optional`/`std::expected`/`std::variant` dependencies, and string/item format gaps (`s`, length-qualified pointers, `na`, named views).
+1. **SmartPointer expansion.** `SmartPointer` declarations (`Usage`, `DefaultExpansion`, guards and no-address/no-derived modifiers) are now parsed and validated. Implement the corresponding debugger expansion behavior for `unique_ptr`, `shared_ptr`, `weak_ptr`, and iterator specializations with `Minimal` and `Indexable` usage, preserving target pointer types and named/string formats.
+2. **Class-relative casts and base-chain access.** Finish casts such as `(_Mybase *)this`, nested `_Mybase::_Mybase` qualification in debugger type lookup, `*((_Mybase *)this)->...`, and `void` casts used by `std::tuple`; these drive many `NV_EXPRESSION` and `NV_UNSUPPORTED_CALL` cases.
+3. **Intrinsic metadata and call scope.** Accept/validate Intrinsic metadata attributes (`Id`, `SourceId`, `LanguageId`, `ReturnType`) when they do not change semantics, add parameterized and global expression-defined Intrinsics where safe, report unsupported constructs explicitly, and address the expansion budget/recursion behavior for `std::chrono::time_point` intrinsics.
+4. **Container and collection rules.** `ValueNode@Name`, node-scoped formatted values/views, length-qualified `na`/`nd`, and `StringView` no-address modifiers are implemented. Finish conditional/value-node combinations and cover `std::array` `$T2` non-type template values, `std::optional`/`std::expected`/`std::variant` dependencies, and the remaining string/item format gaps (`s`, length-qualified pointers, `na`, named views).
 5. **Type selection and precedence.** Define deterministic precedence for the duplicate generic tuples and coroutine handle specializations or diagnose their ambiguity without blocking unrelated rules; preserve partial-mode dependency propagation.
-6. **MSVC runtime profile.** Once the pinned checkout is available, build the planned `vector`, `array`, and `optional` fixtures with MSVC x64/PDB; until then report translation/registration separately from object-level verification.
+6. **Inheritance matching.** Implement `Type@Inheritable` and `AlternativeType@Inheritable` matching with debugger metadata instead of reporting `NV_INHERITANCE`.
+7. **MSVC runtime profile.** Once the pinned checkout is available, build the planned `vector`, `array`, and `optional` fixtures with MSVC x64/PDB; until then report translation/registration separately from object-level verification.
 
 Exit criterion: the installed STL input's accepted-rule count is tracked with per-reason diagnostics, the pinned release is checked in CI when available, and the planned MSVC fixture scenarios are verified under LLDB PDB and Visual Studio Watch where the environment permits.

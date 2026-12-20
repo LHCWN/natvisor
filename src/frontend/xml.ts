@@ -1,6 +1,6 @@
 import { SaxesParser } from "saxes";
 import type {
-  Candidate, Diagnostic, Display, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, NatvisSource, Rule, ViewFilter,
+  Candidate, Diagnostic, Display, DisplayPart, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, NatvisSource, Rule, SmartPointer, ViewFilter,
 } from "../model.js";
 import { localReinterpretation, parseDisplay, parseExpression, viewName, type ResolveIntrinsic } from "./expressions.js";
 import { parseCustomList } from "./custom-list.js";
@@ -168,8 +168,10 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     validateLocalAddresses(result.expression);
     return result.expression;
   }
-  function itemExpression(text: string, locals?: ReadonlyMap<string, number>): FormattedExpression {
-    const result = parseExpression(text, false, resolveIntrinsic, locals);
+  function itemExpression(
+    text: string, locals?: ReadonlyMap<string, number>, allowIndex = false, nodeScope = false,
+  ): FormattedExpression {
+    const result = parseExpression(text, allowIndex, nodeScope ? undefined : resolveIntrinsic, locals);
     if (result.format && !itemFormats.has(result.format)) {
       throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported for Item values`);
     }
@@ -177,6 +179,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       throw new InputError("NV_FORMAT", "Item array format requires a length");
     }
     validateLocalAddresses(result.expression);
+    if (result.length) validateLocalAddresses(result.length);
     return result;
   }
   function boolean(at: Element, name: string): boolean {
@@ -223,6 +226,23 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       const condition = guard(match, allowIndex);
       unconditional ||= !condition.condition && !condition.optional && !condition.includeViews && !condition.excludeViews;
       const parsed = attempt(match, () => expression(match.text, allowIndex));
+      if (parsed) result.push({ value: parsed, ...condition });
+    }
+    return result;
+  }
+  function formattedCandidates(
+    at: Element, nodes: Element[], tag: string, allowIndex: boolean, nodeScope = false,
+  ): Candidate<FormattedExpression>[] {
+    const matches = nodes.filter((child) => child.tag === tag);
+    if (!matches.length) issue(at, "NV_STRUCTURE", `Missing ${tag} in ${at.tag}`);
+    const result: Candidate<FormattedExpression>[] = [];
+    let unconditional = false;
+    for (const match of matches) {
+      check(match, ["Condition", "Optional", ...viewAttributes], true);
+      if (unconditional) issue(match, "NV_STRUCTURE", `Unreachable ${tag} after an unconditional alternative`);
+      const condition = guard(match, allowIndex, nodeScope);
+      unconditional ||= !condition.condition && !condition.optional && !condition.includeViews && !condition.excludeViews;
+      const parsed = attempt(match, () => itemExpression(match.text, undefined, allowIndex, nodeScope));
       if (parsed) result.push({ value: parsed, ...condition });
     }
     return result;
@@ -336,7 +356,9 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       return {
         kind: array ? "array" : "index",
         sizes: candidates(at, nodes, "Size", false),
-        values: candidates(at, nodes, tag, !array),
+        values: array
+          ? candidates(at, nodes, tag, false).map((entry) => ({ ...entry, value: { expression: entry.value } }))
+          : formattedCandidates(at, nodes, tag, true),
         ...condition,
       };
     }
@@ -348,17 +370,35 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     const next = value(one(at, nodes, nextTag), true);
     const right = tree ? value(one(at, nodes, "RightPointer"), true) : undefined;
     const node = one(at, nodes, "ValueNode");
-    let nodeValue: Expression | undefined;
+    let nodeValue: FormattedExpression | undefined;
     let nodeCondition: Expression | undefined;
+    let nodeName: readonly DisplayPart[] | undefined;
     if (node) {
-      check(node, tree ? ["Condition"] : [], true);
-      nodeValue = attempt(node, () => expression(node.text.trim() === "this" ? "*this" : node.text.trim() || "*this", false, null));
+      check(node, tree ? ["Condition", "Name"] : ["Name"], true);
+      const text = node.text.trim() === "this" ? "*this" : node.text.trim() || "*this";
+      nodeValue = attempt(node, () => itemExpression(text, undefined, false, true));
       if (tree) nodeCondition = guard(node, false, true).condition;
+      const rawName = node.attributes.get("Name");
+      if (rawName !== undefined) {
+        if (!rawName.trim()) issue(node, "NV_ITEM_NAME", "ValueNode Name must not be empty");
+        else {
+          nodeName = attempt(node, () => {
+            const parts = parseDisplay(rawName, undefined);
+            for (const part of parts) {
+              if (typeof part === "string") continue;
+              validateLocalAddresses(part.expression);
+              if (part.length) validateLocalAddresses(part.length);
+            }
+            return parts;
+          });
+        }
+      }
     }
     if (!head || !next || !nodeValue || (tree && !right)) return undefined;
     return {
       kind: tree ? "tree" : "list", head, next, value: nodeValue,
-      ...(size ? { size } : {}), ...(right ? { right } : {}), ...(nodeCondition ? { nodeCondition } : {}), ...condition,
+      ...(size ? { size } : {}), ...(right ? { right } : {}), ...(nodeCondition ? { nodeCondition } : {}),
+      ...(nodeName ? { name: nodeName } : {}), ...condition,
     };
   }
 
@@ -443,7 +483,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
   const optional = boolean(node, "Optional");
   const priority = priorities.indexOf(node.attributes.get("Priority") ?? "Medium");
   if (priority === -1) issue(node, "NV_PRIORITY", "Priority must be Low, MediumLow, Medium, MediumHigh, or High", "Type@Priority");
-  const elements = children(node, ["AlternativeType", "Intrinsic", "DisplayString", "StringView", "Expand"]);
+  const elements = children(node, ["AlternativeType", "Intrinsic", "SmartPointer", "DisplayString", "StringView", "Expand"]);
   const alternatives = elements.filter((element) => element.tag === "AlternativeType").map((element) => {
     check(element, ["Name", "Inheritable"], false);
     children(element, []);
@@ -453,6 +493,28 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     return attempt(element, () => parseTypePattern(element.attributes.get("Name") ?? "")) ?? null;
   });
   const intrinsics = parseIntrinsics(elements.filter((element) => element.tag === "Intrinsic"));
+  const smartPointers = elements.filter((element) => element.tag === "SmartPointer").map((element) => {
+    check(element, ["Usage", "DefaultExpansion", "Condition", "Optional", ...viewAttributes], true);
+    return attempt(element, () => {
+      const usage = element.attributes.get("Usage") ?? "Minimal";
+      if (usage !== "Minimal" && usage !== "Indexable") {
+        throw new InputError("NV_ATTRIBUTE_VALUE", "SmartPointer Usage must be Minimal or Indexable");
+      }
+      const defaultExpansion = element.attributes.has("DefaultExpansion") ? boolean(element, "DefaultExpansion") : true;
+      const parsed = parseExpression(element.text, false, resolveIntrinsic);
+      if (parsed.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
+      if (parsed.format && parsed.format !== "na" && parsed.format !== "nd") {
+        throw new InputError("NV_FORMAT", `Format ${parsed.format} is unsupported in this expression`);
+      }
+      validateLocalAddresses(parsed.expression);
+      return {
+        usage, defaultExpansion, expression: parsed.expression,
+        noAddress: parsed.format === "na" || Boolean(parsed.noAddress),
+        noDerived: parsed.format === "nd" || Boolean(parsed.noDerived),
+        ...guard(element),
+      } satisfies SmartPointer;
+    });
+  }).filter((pointer): pointer is SmartPointer => pointer !== undefined);
   const displays = displaysOf(elements);
   const stringViews: Display[] = [];
   const stringFormats: ReadonlyMap<Format, Format> = new Map([
@@ -463,7 +525,8 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     check(view, ["Condition", "Optional", ...viewAttributes], true);
     const parsed = attempt(view, () => {
       const part = parseExpression(view.text, false, resolveIntrinsic);
-      const format = part.format === undefined ? "s8b" : stringFormats.get(part.format);
+      const format = part.format === undefined || part.format === "na" || part.format === "nd"
+        ? "s8b" : stringFormats.get(part.format);
       if (!format || part.view) throw new InputError("NV_FORMAT", "StringView requires a supported character string format");
       return { ...part, format };
     });
@@ -471,11 +534,11 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
   }
   const expand = one(node, elements, "Expand", false);
   const expansions: Expansion[] = expand ? expandChildren(expand) : [];
-  if (displays.length === 0 && !stringViews.length && !expand && diagnostics.length === 0) {
-    issue(node, "NV_STRUCTURE", "Type requires DisplayString, StringView, or Expand");
+  if (displays.length === 0 && !stringViews.length && !smartPointers.length && !expand && diagnostics.length === 0) {
+    issue(node, "NV_STRUCTURE", "Type requires DisplayString, StringView, SmartPointer, or Expand");
   }
   return {
-    source, sourceIndex, line: node.line, id, type, priority, optional, pattern, alternatives, intrinsics, diagnostics, displays, stringViews,
+    source, sourceIndex, line: node.line, id, type, priority, optional, pattern, alternatives, intrinsics, smartPointers, diagnostics, displays, stringViews,
     ...views(node),
     ...(expand ? { expansion: expansions } : {}), constructs: [...constructs], unsupported: [...unsupported],
     recoverable: [...recoverable],
