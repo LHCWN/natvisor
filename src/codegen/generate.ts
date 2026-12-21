@@ -1,4 +1,4 @@
-import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, FormattedExpression, Guard, Rule, GenerationOptions, SmartPointer, Synthetic, Target, ViewFilter } from "../model.js";
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, Rule, GenerationOptions, SmartPointer, Synthetic, Target, ViewFilter } from "../model.js";
 import { localReinterpretation } from "../frontend/expressions.js";
 import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
@@ -10,8 +10,12 @@ import { lldbImports, lldbRegistration, lldbValues } from "./lldb/runtime.js";
 
 function lower(expr: Expression, value: string, owner: string): string {
   switch (expr.kind) {
-    case "intrinsic": return expr.binding + "(" + value + ")";
+    case "intrinsic": {
+      const args = expr.arguments.map((argument) => lower(argument, value, owner));
+      return expr.binding + "(" + [value, ...args].join(", ") + ")";
+    }
     case "local": return "_locals[" + expr.slot + "]";
+    case "parameter": return "_args[" + expr.index + "]";
     case "enumerator":
       return "_enumerator(" + [owner, literal(expr.scope), literal(expr.name)].join(", ") + ")";
     case "identifier":
@@ -51,6 +55,7 @@ function lower(expr: Expression, value: string, owner: string): string {
     case "binary": {
       const left = lower(expr.left, value, owner);
       const right = lower(expr.right, value, owner);
+      if (expr.operator === ",") return `_sequence(${left}, ${right})`;
       if (expr.operator === "&&" || expr.operator === "||") {
         return `_boolean(${owner}, _truth(${left}) ${expr.operator === "&&" ? "and" : "or"} _truth(${right}))`;
       }
@@ -72,8 +77,12 @@ function lower(expr: Expression, value: string, owner: string): string {
 function expressionType(expr: Expression, layout: string, owner: string): string {
   const nested = (expression: Expression) => expressionType(expression, layout, owner);
   switch (expr.kind) {
-    case "intrinsic": return expr.binding + "_type(" + owner + ")";
+    case "intrinsic": {
+      const args = expr.arguments.map((argument) => nested(argument));
+      return expr.binding + "_type(" + [owner, ...args].join(", ") + ")";
+    }
     case "local": return "_local_layout(_locals[" + expr.slot + "])";
+    case "parameter": return "_named_type(" + owner + ", " + literal(expr.type) + ")";
     case "enumerator":
       return "_enum_constant(" + [owner, literal(expr.scope), literal(expr.name)].join(", ") + ")[0]";
     case "identifier":
@@ -106,6 +115,7 @@ function expressionType(expr: Expression, layout: string, owner: string): string
       return "_promote(" + owner + ", " + type + ")";
     }
     case "binary":
+      if (expr.operator === ",") return "_sequence_type(" + nested(expr.left) + ", " + nested(expr.right) + ")";
       return "_binary_type(" + [owner, literal(expr.operator), nested(expr.left), nested(expr.right)].join(", ") + ")";
     case "conditional":
       return "_conditional_type(" + [owner, nested(expr.condition), nested(expr.yes), nested(expr.no)].join(", ") + ")";
@@ -579,6 +589,53 @@ function allExpansions(items: readonly Expansion[] | undefined): Expansion[] {
   return result;
 }
 
+function emitIntrinsics(out: Python, intrinsics: readonly Intrinsic[]): void {
+  for (const intrinsic of intrinsics) {
+    const hasParameters = intrinsic.definitions.some((definition) => definition.parameters.length > 0);
+    const signature = hasParameters ? "(value, *_args)" : "(value)";
+    for (const typeOnly of [false, true]) {
+      const name = intrinsic.binding + (typeOnly ? "_type" : "");
+      out.block("def " + name + signature, () => {
+        if (!intrinsic.definitions.length) {
+          out.line('raise _RenderError("unsupported intrinsic")');
+          return;
+        }
+        const groups = new Map<number, Intrinsic["definitions"][number][]>();
+        for (const definition of intrinsic.definitions) {
+          const arity = definition.parameters.length;
+          const group = groups.get(arity);
+          if (group) group.push(definition);
+          else groups.set(arity, [definition]);
+        }
+        const emitDefinitions = (definitions: readonly Intrinsic["definitions"][number][]): boolean => {
+          for (const definition of definitions) {
+            const wrapped: Expression = definition.returnType
+              ? { kind: "cast", type: definition.returnType, object: definition.body }
+              : definition.body;
+            const body = typeOnly ? typeQuery(wrapped) : expression(wrapped);
+            if (!definition.optional) {
+              out.line("return " + body);
+              return true;
+            }
+            out.line("candidate = _try_layout(lambda: " + typeQuery(wrapped) + ")");
+            out.block("if candidate is not None", () => out.line("return " + (typeOnly ? "candidate" : body)));
+          }
+          return false;
+        };
+        if (!hasParameters || (groups.size === 1 && groups.has(0))) {
+          if (emitDefinitions(intrinsic.definitions)) return;
+        } else {
+          for (const [arity, definitions] of groups) {
+            out.block("if len(_args) == " + arity, () => emitDefinitions(definitions));
+          }
+        }
+        out.line('raise _RenderError("no compatible intrinsic definition")');
+      });
+      out.line();
+    }
+  }
+}
+
 function emitRule(out: Python, rule: Rule, index: number, validate: boolean): void {
   const expansions = allExpansions(rule.expansion);
   const syntheticNodes = expansions.filter((item): item is Synthetic => item.kind === "synthetic");
@@ -587,24 +644,7 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
     ids: new Map(syntheticNodes.map((node, id) => [node, id] as const)),
   };
   for (const item of expansions) if (item.kind === "custom") emitCustomList(out, item, rule.id);
-  for (const intrinsic of rule.intrinsics) {
-    for (const typeOnly of [false, true]) {
-      const name = intrinsic.binding + (typeOnly ? "_type" : "");
-      out.block("def " + name + "(value)", () => {
-        for (const definition of intrinsic.definitions) {
-          const body = typeOnly ? typeQuery(definition.body) : expression(definition.body);
-          if (!definition.optional) {
-            out.line("return " + body);
-            return;
-          }
-          out.line("candidate = _try_layout(lambda: " + typeQuery(definition.body) + ")");
-          out.block("if candidate is not None", () => out.line("return " + (typeOnly ? "candidate" : body)));
-        }
-        out.line('raise _RenderError("no compatible intrinsic definition")');
-      });
-    }
-    out.line();
-  }
+  emitIntrinsics(out, rule.intrinsics);
   emitSmartPointer(out, rule, index);
   for (const [id, node] of syntheticNodes.entries()) {
     if (node.displays.length) {
@@ -725,6 +765,7 @@ function hasCallExpression(value: unknown): boolean {
 export function emit(
   target: Target, rules: readonly Rule[], sources: readonly string[],
   options: Required<GenerationOptions>, validations: ReadonlySet<string>,
+  intrinsics: readonly Intrinsic[] = [],
 ): string {
   const header = new Python();
   header.line("# Generated by natvisor. Python 3.9+.");
@@ -742,9 +783,10 @@ export function emit(
     out.line("_STRING_VIEW = " + (options.stringView ? "True" : "False"));
     out.line();
     out.source(scalars);
-    if (rules.some(hasCallExpression)) out.source(declarativeCalls);
+    if (rules.some(hasCallExpression) || intrinsics.some(hasCallExpression)) out.source(declarativeCalls);
     out.source(gdb ? gdbValues : lldbValues);
     out.source(collections);
+    emitIntrinsics(out, intrinsics);
     rules.forEach((rule, index) => {
       const validate = validations.has(rule.id);
       emitRule(out, rule, index, validate);
@@ -761,12 +803,17 @@ export function emit(
       ].join(", ") + ")");
       out.line();
     });
-    const entries = rules.flatMap((rule, index) => patterns(rule).map((pattern) => ({ rule, index, pattern })));
+    const entries = rules.flatMap((rule, index) => [
+      ...(rule.pattern ? [{ rule, index, pattern: rule.pattern, inheritable: rule.inheritable }] : []),
+      ...rule.alternatives.flatMap((pattern, alternative) => pattern
+        ? [{ rule, index, pattern, inheritable: rule.alternativeInheritable[alternative] ?? true }]
+        : []),
+    ]);
     entries.sort(compareRulePrecedence);
     out.line("_RULES = (");
-    for (const { pattern, index } of entries) {
+    for (const { pattern, index, inheritable } of entries) {
       const regex = literal("^" + typeRegex(pattern, options.maxDepth) + "$");
-      out.line("    (re.compile(" + regex + "), _rule_" + index + "),");
+      out.line("    (re.compile(" + regex + "), _rule_" + index + ", " + (inheritable ? "True" : "False") + "),");
     }
     out.line(")");
     out.line();
@@ -777,9 +824,9 @@ def _visible_rule(rule, view):
 
 def _select(value, view=_DEFAULT_VIEW, text=False):
     excluded = set()
-    for name in _type_names(value):
-        for pattern, rule in _RULES:
-            if rule[0] in excluded or not _visible_rule(rule, view) or not pattern.fullmatch(name):
+    for name, direct in _type_names(value):
+        for pattern, rule, inheritable in _RULES:
+            if (not direct and not inheritable) or rule[0] in excluded or not _visible_rule(rule, view) or not pattern.fullmatch(name):
                 continue
             if rule[3] is None or _has_layout(lambda: rule[3](value, view, text)):
                 return rule

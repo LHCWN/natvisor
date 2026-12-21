@@ -11,9 +11,14 @@ interface RuleMatch {
   readonly pattern: TypePattern;
 }
 
+function viewSpecificity(rule: Rule): number {
+  return rule.includeViews?.length ? 1 : 0;
+}
+
 export function compareRulePrecedence(a: RuleMatch, b: RuleMatch): number {
   return Number(exact(b.pattern)) - Number(exact(a.pattern)) ||
-    b.rule.priority - a.rule.priority || patternSpecificity(b.pattern) - patternSpecificity(a.pattern);
+    b.rule.priority - a.rule.priority || patternSpecificity(b.pattern) - patternSpecificity(a.pattern) ||
+    viewSpecificity(b.rule) - viewSpecificity(a.rule);
 }
 
 export function canSkip(item: Guard): boolean {
@@ -53,6 +58,8 @@ function isScalar(expr: Expression): boolean {
       return true;
     case "local":
       return true;
+    case "parameter":
+      return expr.type.trim().endsWith("*") || knownBuiltinType(expr.type);
     default:
       return false;
   }
@@ -514,6 +521,7 @@ export function analyzeSelection(
       const b = second.rule;
       if (!intersectViews(a, b)) continue;
       const differentPriority = a.sourceIndex === b.sourceIndex && a.priority !== b.priority;
+      const viewTie = viewSpecificity(a) === viewSpecificity(b);
       let aMayPrecede = false;
       let bMayPrecede = false;
       let ambiguous = false;
@@ -526,7 +534,7 @@ export function analyzeSelection(
           aMayPrecede ||= order <= 0;
           bMayPrecede ||= order >= 0;
           const narrower = a.priority === b.priority && subset(pattern, other) !== subset(other, pattern);
-          ambiguous ||= exact(pattern) === exact(other) && !differentPriority && !narrower;
+          ambiguous ||= exact(pattern) === exact(other) && !differentPriority && !narrower && viewTie;
         }
       }
       if (!aMayPrecede && !bMayPrecede) continue;

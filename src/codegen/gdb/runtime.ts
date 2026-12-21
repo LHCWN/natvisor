@@ -865,7 +865,7 @@ def _type_names(value):
         label = tp.name or tp.tag
         if label and label not in seen:
             seen.add(label)
-            names.append(label)
+            names.append((label, depth == 0))
         for field in tp.fields():
             if field.is_base_class:
                 add(field.type, depth + 1)

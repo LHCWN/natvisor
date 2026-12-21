@@ -159,6 +159,20 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("smart_conditional", "item=42", [child("value", 42)]),
     scenario("smart_conditional_null", "0x0"),
     scenario("smart_no_derived", "item=42", [child("value", 42), child("extra", 7)]),
+    scenario("inherit_base", "inherit base 11"),
+    scenario("inherit_derived", "inherit base 12"),
+    scenario("inherit_hidden", "inherit hidden 21"),
+    scenario("inherit_hidden_derived", "inherit fallback 23"),
+    scenario("inherit_alias_hidden", "alias hidden 31"),
+    scenario("inherit_alias_derived", "alias fallback 42"),
+    scenario("intrinsic_params", "intrinsic=10/11", [child("sum", 12), child("cast", 13)]),
+    scenario("intrinsic_global", "global=17"),
+    scenario("intrinsic_shadow", "shadow=107"),
+    scenario("intrinsic_optional", "optional intrinsic=11"),
+    scenario("cast_derived", "comma 33"),
+    scenario("reinterpret_test", "reinterpret=37"),
+    scenario("view_priority", "generic 51"),
+    scenario("view_priority_owner", "special 51"),
   ];
 }
 

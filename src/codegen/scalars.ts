@@ -315,8 +315,18 @@ def _indexed_type(tp, index_type):
     return _index_type(tp)
 
 
+def _sequence(left, right):
+    return right
+
+
+def _sequence_type(first, second):
+    return second
+
+
 def _cast_type(context, name, operand):
     target = _named_type(context, name)
+    if name == "void":
+        return target
     if name == "bool":
         return _logical_type(context, operand)
     if operand is _UNKNOWN_TYPE:
@@ -500,6 +510,8 @@ def _formatted_integer(text, decimal, tp):
 
 def _cast(context, name, value):
     tp = _named_type(context, name)
+    if name == "void":
+        return value
     if name == "bool":
         return _boolean(context, _truth(value))
     kind = _type_kind(tp)

@@ -112,7 +112,7 @@ function generate(target: Target, input: ParseResult, options: GenerationOptions
   if (failure) return { status: "failure", code: null, diagnostics, coverage };
   return {
     status: rejected ? "partial" : "success",
-    code: emit(target, accepted, sources, limits, validations), diagnostics, coverage,
+    code: emit(target, accepted, sources, limits, validations, data?.intrinsics ?? []), diagnostics, coverage,
   };
 }
 

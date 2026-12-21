@@ -61,8 +61,12 @@ export interface Location {
 }
 
 export type Expression =
-  | { readonly kind: "intrinsic"; readonly binding: string }
+  | {
+      readonly kind: "intrinsic"; readonly binding: string;
+      readonly arguments: readonly Expression[];
+    }
   | { readonly kind: "local"; readonly slot: number }
+  | { readonly kind: "parameter"; readonly index: number; readonly type: string }
   | { readonly kind: "identifier"; readonly name: string }
   | { readonly kind: "enumerator"; readonly scope: string; readonly name: string }
   | { readonly kind: "integer"; readonly text: string }
@@ -177,9 +181,21 @@ export interface SmartPointer extends Guard {
   readonly noDerived: boolean;
 }
 
+export interface IntrinsicParameter {
+  readonly name?: string;
+  readonly type: string;
+}
+
+export interface IntrinsicDefinition {
+  readonly body: Expression;
+  readonly optional: boolean;
+  readonly parameters: readonly IntrinsicParameter[];
+  readonly returnType?: string;
+}
+
 export interface Intrinsic {
   readonly binding: string;
-  readonly definitions: readonly { readonly body: Expression; readonly optional: boolean }[];
+  readonly definitions: readonly IntrinsicDefinition[];
 }
 
 export interface Rule extends Location, ViewFilter {
@@ -189,7 +205,9 @@ export interface Rule extends Location, ViewFilter {
   readonly priority: number;
   readonly optional: boolean;
   readonly pattern: TypePattern | null;
+  readonly inheritable: boolean;
   readonly alternatives: readonly (TypePattern | null)[];
+  readonly alternativeInheritable: readonly boolean[];
   readonly intrinsics: readonly Intrinsic[];
   readonly smartPointers: readonly SmartPointer[];
   readonly displays: readonly Display[];
@@ -207,6 +225,7 @@ export interface NatvisDocument { readonly [documentBrand]: true }
 export interface DocumentData {
   readonly sources: readonly string[];
   readonly rules: readonly Rule[];
+  readonly intrinsics: readonly Intrinsic[];
   readonly fatal: boolean;
 }
 

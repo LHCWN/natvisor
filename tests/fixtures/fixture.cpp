@@ -230,6 +230,40 @@ struct SmartWide { char16_t *ptr; };
 char16_t smart_wide_text[] = u"h\u00e9";
 SmartWide smart_wide{smart_wide_text};
 
+struct InheritBase { int value; };
+struct InheritDerived : InheritBase { int extra; };
+struct InheritHidden { int value; };
+struct InheritFallback { int marker; };
+struct InheritHiddenDerived : InheritHidden, InheritFallback { int extra; };
+struct InheritAliasHidden { int value; };
+struct InheritAliasFallback { int marker; };
+struct InheritAliasDerived : InheritAliasHidden, InheritAliasFallback { int extra; };
+InheritBase inherit_base{11};
+InheritDerived inherit_derived{12, 2};
+InheritHidden inherit_hidden{21};
+InheritHiddenDerived inherit_hidden_derived{22, 23, 3};
+InheritAliasHidden inherit_alias_hidden{31};
+InheritAliasDerived inherit_alias_derived{41, 42, 4};
+
+struct IntrinsicParams { int value; };
+IntrinsicParams intrinsic_params{7};
+struct IntrinsicGlobal { int value; };
+IntrinsicGlobal intrinsic_global{7};
+struct IntrinsicShadow { int value; };
+IntrinsicShadow intrinsic_shadow{7};
+struct IntrinsicOptional { int value; };
+IntrinsicOptional intrinsic_optional{9};
+
+struct CastBase { int value; };
+struct CastDerived : CastBase { int extra; };
+CastDerived cast_derived{33, 4};
+struct ReinterpretTest { Basic *ptr; };
+ReinterpretTest reinterpret_test{&basic};
+struct ViewPriority { int value; };
+struct ViewPriorityOwner { ViewPriority child; };
+ViewPriority view_priority{51};
+ViewPriorityOwner view_priority_owner{{51}};
+
 extern DeclarativeLLVM::Value declarative_value;
 extern DeclarativeLLVM::Instruction declarative_instruction;
 extern DeclarativeLLVM::EntryWithKey declarative_entry;

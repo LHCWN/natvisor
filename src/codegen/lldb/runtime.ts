@@ -892,7 +892,8 @@ def _deref(value):
     _type_size(element)
     original = value.Dereference()
     if original.IsValid() and original.GetError().Success():
-        return _raw(original)
+        if value.GetTarget().GetProcess().IsValid() or original.GetLoadAddress() == lldb.LLDB_INVALID_ADDRESS:
+            return _raw(original)
     return _at_address(value, address, element)
 
 
@@ -974,7 +975,7 @@ def _type_names(value):
         label = tp.GetName()
         if label and label not in seen:
             seen.add(label)
-            names.append(label)
+            names.append((label, depth == 0))
         for index in range(tp.GetNumberOfDirectBaseClasses()):
             add(tp.GetDirectBaseClassAtIndex(index).GetType(), depth + 1)
     add(_layout_type(value))
@@ -1133,7 +1134,7 @@ class _SyntheticChild(_ChildrenProvider):
 
 def _discover_derived_providers(target):
     import os
-    rules = [(pattern, rule) for pattern, rule in _RULES if _visible_rule(rule, _DEFAULT_VIEW)]
+    rules = [(pattern, rule, inheritable) for pattern, rule, inheritable in _RULES if _visible_rule(rule, _DEFAULT_VIEW)]
     masks = lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion
     found = {}
     saved = None
@@ -1154,7 +1155,7 @@ def _discover_derived_providers(target):
                     continue
                 tp = tp.GetCanonicalType().GetUnqualifiedType()
                 name = tp.GetName() or ""
-                if not name or any(pattern.fullmatch(name) for pattern, _rule in rules):
+                if not name or any(pattern.fullmatch(name) for pattern, _rule, _inheritable in rules):
                     continue
                 stack = [tp]
                 seen = set()
@@ -1168,8 +1169,8 @@ def _discover_derived_providers(target):
                     for base_index in range(current.GetNumberOfDirectBaseClasses()):
                         base = current.GetDirectBaseClassAtIndex(base_index).GetType().GetCanonicalType().GetUnqualifiedType()
                         base_name = base.GetName() or ""
-                        for pattern, rule in rules:
-                            if pattern.fullmatch(base_name):
+                        for pattern, rule, inheritable in rules:
+                            if inheritable and pattern.fullmatch(base_name):
                                 summary = summary or rule[1] is not None or (len(rule) > 5 and rule[5])
                                 synthetic = synthetic or rule[2] is not None
                         stack.append(base)
@@ -1202,7 +1203,7 @@ def _register(debugger, _dictionary):
     category = debugger.CreateCategory(_REGISTRATION)
     flags = lldb.eTypeOptionCascade | lldb.eTypeOptionSkipPointers | lldb.eTypeOptionSkipReferences
     providers = {}
-    for regex, rule in _RULES:
+    for regex, rule, _inheritable in _RULES:
         if not _visible_rule(rule, _DEFAULT_VIEW):
             continue
         summary, synthetic = providers.get(regex.pattern, (False, False))

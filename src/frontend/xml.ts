@@ -1,6 +1,6 @@
 import { SaxesParser } from "saxes";
 import type {
-  Candidate, Diagnostic, Display, DisplayPart, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, NatvisSource, Rule, SmartPointer, ViewFilter,
+  Candidate, Diagnostic, Display, DisplayPart, DocumentData, Expansion, Expression, Format, FormattedExpression, Guard, Intrinsic, IntrinsicParameter, NatvisSource, Rule, SmartPointer, ViewFilter,
 } from "../model.js";
 import { localReinterpretation, parseDisplay, parseExpression, viewName, type ResolveIntrinsic } from "./expressions.js";
 import { parseCustomList } from "./custom-list.js";
@@ -13,6 +13,7 @@ export interface Element {
   readonly uri: string;
   readonly attributes: ReadonlyMap<string, string>;
   readonly line: number;
+  readonly source: string;
   readonly children: Element[];
   text: string;
 }
@@ -41,7 +42,7 @@ function readXml(source: NatvisSource, errors: Diagnostic[]): Element | undefine
       if (attr.uri === "http://www.w3.org/2000/xmlns/") continue;
       attributes.set(attr.uri ? attr.name : attr.local, attr.value);
     }
-    const node = { tag: tag.local, uri: tag.uri, attributes, line: tagLine, children: [], text: "" };
+    const node = { tag: tag.local, uri: tag.uri, attributes, line: tagLine, source: source.name, children: [], text: "" };
     const parent = stack.at(-1);
     if (parent) parent.children.push(node);
     else root = node;
@@ -86,7 +87,7 @@ function validateLocalAddresses(expr: Expression): void {
   if (localReinterpretation(expr)) return;
   switch (expr.kind) {
     case "unary":
-      if (expr.operator === "&" && expr.object.kind === "local") {
+      if (expr.operator === "&" && (expr.object.kind === "local" || expr.object.kind === "parameter")) {
         throw new InputError("NV_LOCAL_ADDRESS", "A visualizer variable has no address in the debuggee");
       }
       validateLocalAddresses(expr.object);
@@ -114,18 +115,255 @@ function validateLocalAddresses(expr: Expression): void {
       if (expr.receiver) validateLocalAddresses(expr.receiver);
       for (const argument of expr.arguments) validateLocalAddresses(argument);
       break;
+    case "intrinsic":
+      for (const argument of expr.arguments) validateLocalAddresses(argument);
+      break;
     default:
       break;
   }
 }
 
-function parseRule(source: string, sourceIndex: number, id: string, node: Element): Rule {
+interface IntrinsicEntry {
+  readonly binding: string;
+  readonly arities: Set<number>;
+}
+
+interface IntrinsicScope {
+  readonly names: Map<string, IntrinsicEntry>;
+  readonly parent?: IntrinsicScope;
+}
+
+interface IntrinsicState {
+  readonly dependencies: Map<string, string[]>;
+  readonly checked: Map<string, { cost: number; depth: number }>;
+  readonly active: Set<string>;
+}
+
+interface IntrinsicContext {
+  check(at: Element, attrs: readonly string[], text: boolean): void;
+  children(at: Element, permitted: readonly string[]): Element[];
+  issue(at: Element, code: string, message: string, feature?: string): void;
+  attempt<T>(at: Element, parse: () => T): T | undefined;
+  boolean(at: Element, name: string): boolean;
+}
+
+interface ParsedIntrinsic {
+  readonly element: Element;
+  readonly expression?: string;
+  readonly parameters: readonly IntrinsicParameter[];
+  readonly optional: boolean;
+  readonly returnType?: string;
+}
+
+function findIntrinsic(scope: IntrinsicScope | undefined, name: string): IntrinsicEntry | undefined {
+  for (let current = scope; current; current = current.parent) {
+    const entry = current.names.get(name);
+    if (entry) return entry;
+  }
+  return undefined;
+}
+
+function intrinsicResolver(scope: IntrinsicScope): ResolveIntrinsic {
+  return (name) => {
+    const entry = findIntrinsic(scope, name);
+    return entry ? { binding: entry.binding, accepts: (argumentCount) => entry.arities.has(argumentCount) } : undefined;
+  };
+}
+
+function validateIntrinsicMetadata(element: Element, context: IntrinsicContext): void {
+  const id = element.attributes.get("Id");
+  if (id !== undefined && (!/^\d+$/u.test(id.trim()) || BigInt(id.trim()) > 4294967295n)) {
+    context.issue(element, "NV_ATTRIBUTE_VALUE", "Intrinsic Id must be an unsigned 32-bit integer", "Intrinsic@Id");
+  }
+  for (const name of ["SourceId", "LanguageId"]) {
+    const value = element.attributes.get(name);
+    if (value !== undefined && !/^[{]?[0-9A-Fa-f]{8}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{4}-?[0-9A-Fa-f]{12}[}]?$/u.test(value.trim())) {
+      context.issue(element, "NV_ATTRIBUTE_VALUE", `Intrinsic ${name} must be a GUID`, "Intrinsic@" + name);
+    }
+  }
+  const returnType = element.attributes.get("ReturnType");
+  if (returnType !== undefined && (!returnType.trim() || !/^[A-Za-z_$][\w\s:<>,\*&\[\]]*$/u.test(returnType.trim()))) {
+    context.issue(element, "NV_ATTRIBUTE_VALUE", "Intrinsic ReturnType must be a non-empty type name", "Intrinsic@ReturnType");
+  }
+}
+
+function measureIntrinsic(binding: string, state: IntrinsicState): { cost: number; depth: number } {
+  const previous = state.checked.get(binding);
+  if (previous) return previous;
+  if (state.active.has(binding)) throw new InputError("NV_INTRINSIC_RECURSION", "Recursive intrinsic calls are unsupported");
+  if (state.active.size >= 24) throw new InputError("NV_INTRINSIC_LIMIT", "Intrinsic chain exceeds 24 calls");
+  state.active.add(binding);
+  let cost = 1;
+  let depth = 1;
+  try {
+    for (const callee of state.dependencies.get(binding) ?? []) {
+      const metrics = measureIntrinsic(callee, state);
+      cost += metrics.cost;
+      depth = Math.max(depth, metrics.depth + 1);
+      if (cost > 1024 || depth > 24) {
+        throw new InputError("NV_INTRINSIC_LIMIT", "Intrinsic expansion exceeds the call budget");
+      }
+    }
+  } finally {
+    state.active.delete(binding);
+  }
+  const metrics = { cost, depth };
+  state.checked.set(binding, metrics);
+  return metrics;
+}
+
+function parseIntrinsicDeclarations(
+  elements: readonly Element[], scope: IntrinsicScope, prefix: string, state: IntrinsicState, context: IntrinsicContext,
+): Intrinsic[] {
+  const declarations = new Map<string, { name: string; binding: string; records: ParsedIntrinsic[] }>();
+  for (const element of elements) {
+    context.check(element, ["Name", "Expression", "Optional", "Id", "SourceId", "LanguageId", "ReturnType"], false);
+    const parameterElements = context.children(element, ["Parameter"]);
+    const name = element.attributes.get("Name");
+    if (!name || !/^[A-Za-z_]\w*$/u.test(name)) {
+      context.issue(element, "NV_INTRINSIC", "Intrinsic requires an identifier as its Name");
+      continue;
+    }
+    validateIntrinsicMetadata(element, context);
+    const expressionText = element.attributes.get("Expression");
+    const parameters: IntrinsicParameter[] = [];
+    const parameterNames = new Set<string>();
+    for (const parameter of parameterElements) {
+      context.check(parameter, ["Type", "Name"], false);
+      context.children(parameter, []);
+      const type = parameter.attributes.get("Type")?.trim() ?? "";
+      const parameterName = parameter.attributes.get("Name");
+      if (!type) context.issue(parameter, "NV_INTRINSIC", "Intrinsic Parameter requires a Type");
+      if (parameterName !== undefined) {
+        if (!/^[A-Za-z_]\w*$/u.test(parameterName)) {
+          context.issue(parameter, "NV_INTRINSIC", "Intrinsic Parameter Name must be an identifier");
+        } else if (parameterNames.has(parameterName)) {
+          context.issue(parameter, "NV_INTRINSIC", `Duplicate intrinsic Parameter Name ${parameterName}`);
+        } else {
+          parameterNames.add(parameterName);
+        }
+        parameters.push({ name: parameterName, type });
+      } else {
+        if (expressionText !== undefined) {
+          context.issue(parameter, "NV_INTRINSIC", "Intrinsic Parameter requires a Name when an Expression is provided");
+        }
+        parameters.push({ type });
+      }
+    }
+    let entry = scope.names.get(name);
+    if (!entry) {
+      entry = { binding: prefix + scope.names.size, arities: new Set<number>() };
+      scope.names.set(name, entry);
+    }
+    entry.arities.add(parameterElements.length);
+    let declaration = declarations.get(entry.binding);
+    if (!declaration) {
+      declaration = { name, binding: entry.binding, records: [] };
+      declarations.set(entry.binding, declaration);
+    }
+    const optional = context.boolean(element, "Optional");
+    const returnType = element.attributes.get("ReturnType")?.trim();
+    if (expressionText === undefined) {
+      context.issue(element, "NV_INTRINSIC",
+        `Intrinsic ${name} requires an Expression; debugger-extension intrinsics cannot be evaluated`, "Intrinsic");
+      declaration.records.push({ element, parameters, optional, ...(returnType ? { returnType } : {}) });
+    } else {
+      declaration.records.push({ element, expression: expressionText, parameters, optional,
+        ...(returnType ? { returnType } : {}) });
+    }
+  }
+
+  const result: Intrinsic[] = [];
+  for (const [binding, declaration] of declarations) {
+    const calls: string[] = [];
+    const compiled: Intrinsic["definitions"][number][] = [];
+    for (const record of declaration.records) {
+      if (record.expression === undefined) continue;
+      const parameters = new Map<string, { index: number; type: string }>();
+      record.parameters.forEach((parameter, index) => {
+        if (parameter.name !== undefined && !parameters.has(parameter.name)) {
+          parameters.set(parameter.name, { index, type: parameter.type });
+        }
+      });
+      const resolve: ResolveIntrinsic = (name) => {
+        const entry = findIntrinsic(scope, name);
+        if (!entry) return undefined;
+        calls.push(entry.binding);
+        return { binding: entry.binding, accepts: (argumentCount) => entry.arities.has(argumentCount) };
+      };
+      const body = context.attempt(record.element, () => {
+        const parsed = parseExpression(record.expression ?? "", false, resolve, undefined, parameters);
+        if (parsed.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
+        if (parsed.format || parsed.length || parsed.noAddress || parsed.noDerived) {
+          throw new InputError("NV_FORMAT", "Unsupported format in intrinsic expression");
+        }
+        validateLocalAddresses(parsed.expression);
+        return parsed.expression;
+      });
+      if (body) {
+        compiled.unshift({
+          body, optional: record.optional, parameters: record.parameters,
+          ...(record.returnType ? { returnType: record.returnType } : {}),
+        });
+      }
+    }
+    result.push({ binding, definitions: compiled });
+    state.dependencies.set(binding, calls);
+  }
+  for (const [binding, declaration] of declarations) {
+    const first = declaration.records[0]?.element;
+    if (first) context.attempt(first, () => measureIntrinsic(binding, state));
+  }
+  return result;
+}
+
+function standaloneIntrinsicContext(errors: Diagnostic[]): IntrinsicContext {
+  function issue(at: Element, code: string, message: string, feature = at.tag): void {
+    errors.push({ code, severity: "error", message, source: at.source, line: Math.max(at.line, 1) });
+    void feature;
+  }
+  function check(at: Element, attrs: readonly string[], text: boolean): void {
+    for (const name of at.attributes.keys()) {
+      if (!attrs.includes(name)) issue(at, "NV_ATTRIBUTE", `Unsupported ${at.tag} attribute ${name}`, `${at.tag}@${name}`);
+    }
+    if (!text && at.text.trim()) issue(at, "NV_STRUCTURE", `Unexpected text in ${at.tag}`);
+    if (text && at.children.length) issue(at, "NV_STRUCTURE", `${at.tag} requires text content`);
+  }
+  function children(at: Element, permitted: readonly string[]): Element[] {
+    return at.children.filter((child) => {
+      if (child.uri === namespace && permitted.includes(child.tag)) return true;
+      issue(child, "NV_ELEMENT", `Unsupported ${child.tag} in ${at.tag}`);
+      return false;
+    });
+  }
+  function attempt<T>(at: Element, parse: () => T): T | undefined {
+    try { return parse(); }
+    catch (error) {
+      if (!(error instanceof InputError)) throw error;
+      issue(at, error.code, error.message);
+      return undefined;
+    }
+  }
+  function boolean(at: Element, name: string): boolean {
+    const value = at.attributes.get(name);
+    if (value === undefined || value === "false" || value === "0") return false;
+    if (value === "true" || value === "1") return true;
+    issue(at, "NV_ATTRIBUTE_VALUE", name + " requires true, false, 1 or 0", at.tag + "@" + name);
+    return false;
+  }
+  return { check, children, issue, attempt, boolean };
+}
+
+function parseRule(
+  source: string, sourceIndex: number, id: string, node: Element,
+  globalScope: IntrinsicScope, intrinsicState: IntrinsicState,
+): Rule {
   const diagnostics: Diagnostic[] = [];
   const constructs = new Set<string>();
   const unsupported = new Set<string>();
   const recoverable = new Set<string>();
-  const intrinsicNames = new Map<string, string>();
-  const resolveIntrinsic: ResolveIntrinsic = (name) => intrinsicNames.get(name);
+  const intrinsicScope: IntrinsicScope = { names: new Map(), parent: globalScope };
+  const resolveIntrinsic: ResolveIntrinsic = intrinsicResolver(intrinsicScope);
   function issue(at: Element, code: string, message: string, feature = at.tag): void {
     diagnostics.push({ code, severity: "error", message, source, line: at.line, ruleId: id });
     unsupported.add(feature);
@@ -163,9 +401,10 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     return matches[0];
   }
   function expression(
-    text: string, allowIndex = false, resolver: ResolveIntrinsic | null = resolveIntrinsic, locals?: ReadonlyMap<string, number>,
+    text: string, allowIndex = false, resolver: ResolveIntrinsic | null = resolveIntrinsic,
+    locals?: ReadonlyMap<string, number>, condition = false,
   ): Expression {
-    const result = parseExpression(text, allowIndex, resolver ?? undefined, locals);
+    const result = parseExpression(text, allowIndex, resolver ?? undefined, locals, undefined, condition);
     if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
     if (result.format) throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported in this expression`);
     validateLocalAddresses(result.expression);
@@ -210,7 +449,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
   function guard(at: Element, allowIndex = false, nodeScope = false): Guard {
     const text = at.attributes.get("Condition");
     const condition = text === undefined ? undefined :
-      attempt(at, () => expression(text, allowIndex, nodeScope ? null : resolveIntrinsic));
+      attempt(at, () => expression(text, allowIndex, nodeScope ? null : resolveIntrinsic, undefined, true));
     return { ...views(at), ...(condition ? { condition } : {}), ...(boolean(at, "Optional") ? { optional: true } : {}) };
   }
   function value(at: Element | undefined, nodeScope = false): Expression | undefined {
@@ -344,7 +583,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
         },
         guard: (element, locals) => {
           const raw = element.attributes.get("Condition");
-          const parsed = raw === undefined ? undefined : attempt(element, () => expression(raw, false, resolveIntrinsic, locals));
+          const parsed = raw === undefined ? undefined : attempt(element, () => expression(raw, false, resolveIntrinsic, locals, true));
           return { ...views(element), ...(parsed ? { condition: parsed } : {}),
             ...(boolean(element, "Optional") ? { optional: true } : {}) };
         },
@@ -405,97 +644,30 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     };
   }
 
-  function parseIntrinsics(elements: readonly Element[]): Intrinsic[] {
-    const declarations = new Map<string, Element[]>();
-    for (const element of elements) {
-      check(element, ["Name", "Expression", "Optional"], false);
-      children(element, []);
-      const name = element.attributes.get("Name");
-      if (!name || !/^[A-Za-z_]\w*$/u.test(name)) {
-        issue(element, "NV_INTRINSIC", "Intrinsic requires an identifier as its Name");
-        continue;
-      }
-      let binding = intrinsicNames.get(name);
-      if (!binding) {
-        binding = "_intrinsic_" + id.replace(":", "_") + "_" + intrinsicNames.size;
-        intrinsicNames.set(name, binding);
-        declarations.set(binding, []);
-      }
-      declarations.get(binding)?.push(element);
-    }
-
-    const result: Intrinsic[] = [];
-    const dependencies = new Map<string, string[]>();
-    for (const [binding, definitions] of declarations) {
-      const calls: string[] = [];
-      const compiled: Intrinsic["definitions"][number][] = [];
-      for (const element of definitions) {
-        const body = attempt(element, () => expression(element.attributes.get("Expression") ?? "", false, (name) => {
-          const callee = resolveIntrinsic(name);
-          if (callee) calls.push(callee);
-          return callee;
-        }));
-        const optional = boolean(element, "Optional");
-        if (body) compiled.unshift({ body, optional });
-      }
-      result.push({ binding, definitions: compiled });
-      dependencies.set(binding, calls);
-    }
-
-    // Resolve the call graph before generation and bound expanded call counts.
-    const active = new Set<string>();
-    const checked = new Map<string, { cost: number; depth: number }>();
-    function measure(binding: string): { cost: number; depth: number } {
-      const previous = checked.get(binding);
-      if (previous) return previous;
-      if (active.has(binding)) throw new InputError("NV_INTRINSIC_RECURSION", "Recursive intrinsic calls are unsupported");
-      if (active.size >= 24) throw new InputError("NV_INTRINSIC_LIMIT", "Intrinsic chain exceeds 24 calls");
-      active.add(binding);
-      let cost = 1;
-      let depth = 1;
-      try {
-        for (const callee of dependencies.get(binding) ?? []) {
-          const metrics = measure(callee);
-          cost += metrics.cost;
-          depth = Math.max(depth, metrics.depth + 1);
-          if (cost > 256 || depth > 24) {
-            throw new InputError("NV_INTRINSIC_LIMIT", "Intrinsic expansion exceeds the call budget");
-          }
-        }
-      } finally {
-        active.delete(binding);
-      }
-      const metrics = { cost, depth };
-      checked.set(binding, metrics);
-      return metrics;
-    }
-    for (const [binding, elements] of declarations) {
-      const declaration = elements[0];
-      if (declaration) attempt(declaration, () => measure(binding));
-    }
-    return result;
-  }
-
   check(node, ["Name", "Inheritable", "Priority", "Optional", ...viewAttributes], false);
   const type = node.attributes.get("Name") ?? "";
   const pattern = attempt(node, () => parseTypePattern(type)) ?? null;
-  const inheritable = node.attributes.get("Inheritable");
-  if (inheritable !== undefined && boolean(node, "Inheritable")) {
-    issue(node, "NV_INHERITANCE", "Explicit inherited matching is unsupported", "Type@Inheritable");
-  }
+  const inheritable = node.attributes.has("Inheritable") ? boolean(node, "Inheritable") : true;
   const optional = boolean(node, "Optional");
   const priority = priorities.indexOf(node.attributes.get("Priority") ?? "Medium");
   if (priority === -1) issue(node, "NV_PRIORITY", "Priority must be Low, MediumLow, Medium, MediumHigh, or High", "Type@Priority");
   const elements = children(node, ["AlternativeType", "Intrinsic", "SmartPointer", "DisplayString", "StringView", "Expand"]);
-  const alternatives = elements.filter((element) => element.tag === "AlternativeType").map((element) => {
+  const alternativeEntries = elements.filter((element) => element.tag === "AlternativeType").map((element) => {
     check(element, ["Name", "Inheritable"], false);
     children(element, []);
-    if (boolean(element, "Inheritable")) {
-      issue(element, "NV_INHERITANCE", "Inherited alias matching is unsupported", "AlternativeType@Inheritable");
-    }
-    return attempt(element, () => parseTypePattern(element.attributes.get("Name") ?? "")) ?? null;
+    const alternativeInheritable = element.attributes.has("Inheritable") ? boolean(element, "Inheritable") : true;
+    return {
+      inheritable: alternativeInheritable,
+      pattern: attempt(element, () => parseTypePattern(element.attributes.get("Name") ?? "")) ?? null,
+    };
   });
-  const intrinsics = parseIntrinsics(elements.filter((element) => element.tag === "Intrinsic"));
+  const alternatives = alternativeEntries.map((entry) => entry.pattern);
+  const alternativeInheritable = alternativeEntries.map((entry) => entry.inheritable);
+  const intrinsics = parseIntrinsicDeclarations(
+    elements.filter((element) => element.tag === "Intrinsic"), intrinsicScope,
+    "_intrinsic_" + id.replace(":", "_") + "_", intrinsicState,
+    { check, children, issue, attempt, boolean },
+  );
   const smartPointers = elements.filter((element) => element.tag === "SmartPointer").map((element): SmartPointer | undefined => {
     check(element, ["Usage", "DefaultExpansion", "Condition", "Optional", ...viewAttributes], true);
     return attempt(element, () => {
@@ -544,7 +716,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     issue(node, "NV_STRUCTURE", "Type requires DisplayString, StringView, SmartPointer, or Expand");
   }
   return {
-    source, sourceIndex, line: node.line, id, type, priority, optional, pattern, alternatives, intrinsics, smartPointers, diagnostics, displays, stringViews,
+    source, sourceIndex, line: node.line, id, type, priority, optional, pattern, inheritable, alternatives, alternativeInheritable, intrinsics, smartPointers, diagnostics, displays, stringViews,
     ...views(node),
     ...(expand ? { expansion: expansions } : {}), constructs: [...constructs], unsupported: [...unsupported],
     recoverable: [...recoverable],
@@ -554,13 +726,28 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
 export function parseSources(sources: readonly NatvisSource[]): { readonly data: DocumentData; readonly diagnostics: readonly Diagnostic[] } {
   const errors: Diagnostic[] = [];
   const rules: Rule[] = [];
+  const roots: { source: NatvisSource; index: number; root: Element }[] = [];
   for (const [index, source] of sources.entries()) {
     const root = readXml(source, errors);
-    if (!root) continue;
+    if (root) roots.push({ source, index, root });
+  }
+  const globalScope: IntrinsicScope = { names: new Map() };
+  const intrinsicState: IntrinsicState = {
+    dependencies: new Map(), checked: new Map(), active: new Set(),
+  };
+  const globalElements = roots.flatMap(({ root }) => root.children.filter(
+    (child) => child.uri === namespace && child.tag === "Intrinsic",
+  ));
+  const intrinsics = parseIntrinsicDeclarations(
+    globalElements, globalScope, "_intrinsic_g", intrinsicState, standaloneIntrinsicContext(errors),
+  );
+  for (const { source, index, root } of roots) {
     let ordinal = 0;
     for (const child of root.children) {
       if (child.uri === namespace && child.tag === "Type") {
-        rules.push(parseRule(source.name, index, `s${index + 1}:t${++ordinal}`, child));
+        rules.push(parseRule(source.name, index, `s${index + 1}:t${++ordinal}`, child, globalScope, intrinsicState));
+      } else if (child.uri === namespace && child.tag === "Intrinsic") {
+        continue;
       } else {
         errors.push({
           code: "NV_ELEMENT", severity: "error", message: `Unsupported top-level element ${child.tag}`,
@@ -570,7 +757,7 @@ export function parseSources(sources: readonly NatvisSource[]): { readonly data:
     }
   }
   return {
-    data: { sources: sources.map((source) => source.name), rules, fatal: errors.length !== 0 },
+    data: { sources: sources.map((source) => source.name), rules, intrinsics, fatal: errors.length !== 0 },
     diagnostics: [...errors, ...rules.flatMap((rule) => rule.diagnostics)],
   };
 }

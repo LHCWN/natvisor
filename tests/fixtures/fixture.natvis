@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <AutoVisualizer xmlns="http://schemas.microsoft.com/vstudio/debugger/natvis/2010">
+  <Intrinsic Name="global_add" Expression="left + right">
+    <Parameter Type="int" Name="left"/>
+    <Parameter Type="int" Name="right"/>
+  </Intrinsic>
   <Type Name="Basic">
     <DisplayString Condition="n == 0">zero</DisplayString>
     <DisplayString>{{number={n}, n&lt;40}}</DisplayString>
@@ -420,5 +424,82 @@
   <Type Name="SmartViewOwner">
     <DisplayString>{child,view(detail)}</DisplayString>
     <Expand><ExpandedItem>child,view(detail)</ExpandedItem></Expand>
+  </Type>
+  <Type Name="InheritBase" Inheritable="true">
+    <DisplayString>inherit base {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="InheritHidden" Inheritable="false">
+    <DisplayString>inherit hidden {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="InheritFallback">
+    <DisplayString>inherit fallback {marker}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="InheritAliasOwner">
+    <AlternativeType Name="InheritAliasHidden" Inheritable="false"/>
+    <DisplayString>alias hidden {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="InheritAliasFallback">
+    <DisplayString>alias fallback {marker}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="IntrinsicParams">
+    <Intrinsic Name="add" Expression="left + right">
+      <Parameter Type="int" Name="left"/>
+      <Parameter Type="int" Name="right"/>
+    </Intrinsic>
+    <Intrinsic Name="add_meta" Expression="left + right" Id="3"
+      SourceId="FA88A41F-A641-47C8-8373-4889B7564FCF"
+      LanguageId="3A12D0B7-C26C-11D0-B442-00A0244A1DD2" ReturnType="int">
+      <Parameter Type="int" Name="left"/>
+      <Parameter Type="int" Name="right"/>
+    </Intrinsic>
+    <DisplayString>intrinsic={add(value, 3)}/{add_meta(value, 4)}</DisplayString>
+    <Expand>
+      <Item Name="sum">add(value, 5)</Item>
+      <Item Name="cast">add_meta(value, 6)</Item>
+    </Expand>
+  </Type>
+  <Type Name="IntrinsicGlobal">
+    <DisplayString>global={global_add(value, 10)}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="IntrinsicShadow">
+    <Intrinsic Name="global_add" Expression="value + 100"/>
+    <DisplayString>shadow={global_add()}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="IntrinsicOptional" Optional="true">
+    <Intrinsic Name="add" Expression="left + right">
+      <Parameter Type="int" Name="left"/>
+      <Parameter Type="int" Name="right"/>
+    </Intrinsic>
+    <DisplayString>optional intrinsic={add(value, 2)}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="CastDerived">
+    <DisplayString Optional="true" Condition="(void)((CastBase *)this)->missing, true">missing</DisplayString>
+    <DisplayString Condition="(void)((CastBase *)this)->value, true">comma {value}</DisplayString>
+    <DisplayString>fallback {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="ReinterpretTest">
+    <DisplayString>reinterpret={reinterpret_cast&lt;Basic *&gt;(ptr)-&gt;n}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="ViewPriority">
+    <DisplayString>generic {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="ViewPriority" IncludeView="special">
+    <DisplayString>special {value}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="ViewPriorityOwner">
+    <DisplayString>{child,view(special)}</DisplayString>
+    <Expand/>
   </Type>
 </AutoVisualizer>

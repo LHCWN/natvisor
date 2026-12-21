@@ -257,10 +257,16 @@ function startsOperand(token: string | undefined): boolean {
     ["(", "!", "~", "::"].includes(token);
 }
 
-export type ResolveIntrinsic = (name: string) => string | undefined;
+export interface IntrinsicTarget {
+  readonly binding: string;
+  readonly accepts: (argumentCount: number) => boolean;
+}
+
+export type ResolveIntrinsic = (name: string) => IntrinsicTarget | undefined;
 
 export function parseExpression(
   text: string, allowIndex = false, resolveIntrinsic?: ResolveIntrinsic, locals?: ReadonlyMap<string, number>,
+  parameters?: ReadonlyMap<string, { index: number; type: string }>, allowCommaOperator = false,
 ): FormattedExpression {
   const stream: string[] = [];
   const pattern = new RegExp(tokens);
@@ -302,6 +308,31 @@ export function parseExpression(
     if (!parsed) return undefined;
     return { type: parsed.type, end, definite: parsed.definite };
   }
+  function readNamedCastType(): string {
+    let depth = 1;
+    const tokens: string[] = [];
+    while (cursor < stream.length && depth > 0) {
+      const token = stream[cursor++];
+      if (token === "<") {
+        depth++;
+        tokens.push(token);
+      } else if (token === ">") {
+        depth--;
+        if (depth > 0) tokens.push(token);
+      } else if (token === ">>") {
+        depth--;
+        if (depth > 0) tokens.push(">");
+        depth--;
+        if (depth > 0) tokens.push(">");
+      } else if (token !== undefined) {
+        tokens.push(token);
+      }
+    }
+    if (depth !== 0) fail("Missing '>' in cast type");
+    const parsed = parseTypeAt(tokens, 0);
+    if (!parsed || parsed.next !== tokens.length) fail("Invalid cast type");
+    return parsed.type;
+  }
   function prefix(): Expression {
     const token = stream[cursor++];
     if (!token) return fail("Expected expression");
@@ -317,13 +348,20 @@ export function parseExpression(
       return { kind: "unary", operator: token, object };
     }
     let expression: Expression;
-    if (token === "(") {
+    if (["reinterpret_cast", "static_cast", "const_cast"].includes(token) && peek() === "<") {
+      cursor++;
+      const type = readNamedCastType();
+      expect("(");
+      const object = parse(0);
+      expect(")");
+      expression = { kind: "cast", type, object };
+    } else if (token === "(") {
       const cast = readType(cursor);
       if (cast && (cast.definite || startsOperand(stream[cast.end + 1]))) {
         cursor = cast.end + 1;
         return { kind: "cast", type: cast.type, object: prefix() };
       }
-      expression = parse(0);
+      expression = parseComma();
       expect(")");
     } else if (floatLiteral.test(token)) {
       const suffix = floatLiteral.exec(token)?.[1] ?? "";
@@ -374,8 +412,11 @@ export function parseExpression(
       if (member === undefined) return fail("Expected identifier");
       if (qualified && !parts.length) return fail("Expected an enum type and enumerator after '::'");
       const slot = locals?.get(member);
+      const parameter = parameters?.get(member);
       expression = parts.length ? { kind: "enumerator", scope: parts.join("::"), name: member }
-        : slot === undefined ? { kind: "identifier", name: member } : { kind: "local", slot };
+        : slot !== undefined ? { kind: "local", slot }
+          : parameter !== undefined ? { kind: "parameter", ...parameter }
+            : { kind: "identifier", name: member };
     } else {
       return fail(`Unexpected '${token}'`);
     }
@@ -393,13 +434,21 @@ export function parseExpression(
         const member = expression.kind === "member" && expression.indirect ? expression : undefined;
         const name = expression.kind === "identifier" ? expression.name
           : member?.object.kind === "identifier" && member.object.name === "this" ? member.name : undefined;
-        const binding = name === undefined ? undefined : resolveIntrinsic?.(name);
+        const target = name === undefined ? undefined : resolveIntrinsic?.(name);
         const callName = expression.kind === "identifier" ? expression.name : member?.name;
-        if (binding) {
+        if (target) {
+          const args: Expression[] = [];
           if (!take(")")) {
-            throw new InputError("NV_UNSUPPORTED_CALL", "Expected a declared zero-argument intrinsic in " + JSON.stringify(text));
+            do {
+              args.push(parse(0));
+            } while (take(","));
+            expect(")");
           }
-          expression = { kind: "intrinsic", binding };
+          if (!target.accepts(args.length)) {
+            throw new InputError("NV_UNSUPPORTED_CALL",
+              `Intrinsic ${name} does not accept ${args.length} argument(s) in ${JSON.stringify(text)}`);
+          }
+          expression = { kind: "intrinsic", binding: target.binding, arguments: args };
         } else if (callName === "getName" || callName === "getOpcodeName") {
           const receiver = member ? member.object : null;
           const args: Expression[] = [];
@@ -442,7 +491,14 @@ export function parseExpression(
     }
     return left;
   }
-  const expression = parse(0);
+  function parseComma(): Expression {
+    let left = parse(0);
+    if (allowCommaOperator) {
+      while (take(",")) left = { kind: "binary", operator: ",", left, right: parse(0) };
+    }
+    return left;
+  }
+  const expression = parseComma();
   if (take(",")) {
     let length: Expression | undefined;
     if (take("[")) {

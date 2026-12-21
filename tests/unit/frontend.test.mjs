@@ -151,7 +151,6 @@ const cases = [
   [document(`<Type xmlns="wrong" Name="Probe"/>`), "NV_ELEMENT"],
   [document(`<Type Name="Probe"><Other/></Type>`), "NV_ELEMENT"],
   [document(type(display("ok", 'Optional="maybe"'))), "NV_ATTRIBUTE_VALUE"],
-  [document(type(display("ok"), "Probe", 'Inheritable="true"')), "NV_INHERITANCE"],
   [document(type(display("ok"), "Probe", 'Priority="Urgent"')), "NV_PRIORITY"],
   [document(type(display("&unknown;"))), "NV_XML"],
   [document(type(display("<NotText/>"))), "NV_STRUCTURE"],
@@ -273,6 +272,45 @@ for (const [name, value] of [["mode", "unknown"], ["maxChildren", 0],
     assert.ok(result.diagnostics.some((entry) => entry.code === "NV_OPTIONS"));
   });
 }
+
+test("Inheritable type and alternative patterns emit explicit matching flags", () => {
+  for (const target of ["gdb", "lldb"]) {
+    const inheritable = generate(type(display("base {value}"), "Base", 'Inheritable="true"'), undefined, target);
+    assert.equal(inheritable.status, "success", JSON.stringify(inheritable.diagnostics));
+    assert.match(inheritable.code, /re\.compile\("\^Base\$"\), _rule_0, True\)/);
+    const exact = generate(type(display("exact {value}"), "Base", 'Inheritable="false"'), undefined, target);
+    assert.equal(exact.status, "success", JSON.stringify(exact.diagnostics));
+    assert.match(exact.code, /re\.compile\("\^Base\$"\), _rule_0, False\)/);
+    const alternatives = generate(type(
+      '<AlternativeType Name="Alias" Inheritable="true"/><AlternativeType Name="ExactAlias" Inheritable="false"/>' +
+      display("alias {value}"), "Base"), undefined, target);
+    assert.equal(alternatives.status, "success", JSON.stringify(alternatives.diagnostics));
+    assert.match(alternatives.code, /re\.compile\("\^Alias\$"\), _rule_0, True\)/);
+    assert.match(alternatives.code, /re\.compile\("\^ExactAlias\$"\), _rule_0, False\)/);
+  }
+  const invalid = generate(type(display("bad"), "Base", 'Inheritable="maybe"'));
+  assert.equal(invalid.status, "failure");
+  assert.ok(invalid.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE_VALUE"));
+  const invalidAlternative = generate(type(
+    '<AlternativeType Name="Alias" Inheritable="maybe"/>' + display("bad"), "Base"));
+  assert.equal(invalidAlternative.status, "failure");
+  assert.ok(invalidAlternative.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE_VALUE"));
+});
+
+test("an IncludeView specialization precedes a generic duplicate rule", () => {
+  const generic = type(display("generic {value}"), "Duplicate");
+  const special = type(display("special {value}"), "Duplicate", 'IncludeView="detail"');
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(generic + special, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /re\.compile\("\^Duplicate\$"\), _rule_1, True\),\n\s+\(re\.compile\("\^Duplicate\$"\), _rule_0, True\)/);
+  }
+  const partial = generate(type(display("{bad()}"), "Duplicate", 'IncludeView="detail"') + generic +
+    type(display("ok"), "Other"), { mode: "partial" });
+  assert.equal(partial.status, "partial", JSON.stringify(partial.diagnostics));
+  assert.deepEqual(partial.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
+  assert.ok(partial.coverage.rules[1].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+});
 
 test("overlapping exact rules fail and disjoint nested patterns stay independent", () => {
   const duplicate = generate(type(display("one")) + type(display("two")), { mode: "partial" });
@@ -419,15 +457,109 @@ test("local intrinsic definitions are generated as Python functions and resolved
   }
 });
 
+test("Intrinsic metadata attributes are accepted and validated", () => {
+  const metadata = 'Id="3" SourceId="FA88A41F-A641-47C8-8373-4889B7564FCF" ' +
+    'LanguageId="3A12D0B7-C26C-11D0-B442-00A0244A1DD2" ReturnType="int"';
+  const xml = type(`<Intrinsic Name="get" Expression="value" ${metadata}/>` + display("{get()}"));
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.ok(result.coverage.rules[0].supported.includes("Intrinsic@Id"));
+    assert.ok(result.coverage.rules[0].supported.includes("Intrinsic@SourceId"));
+    assert.ok(result.coverage.rules[0].supported.includes("Intrinsic@LanguageId"));
+    assert.ok(result.coverage.rules[0].supported.includes("Intrinsic@ReturnType"));
+    assert.doesNotMatch(result.code, /\b(?:eval|exec|parse_and_eval|EvaluateExpression)\(/u);
+  }
+  for (const invalid of ['Id="abc"', 'Id="4294967296"', 'SourceId="not-a-guid"',
+    'LanguageId="not-a-guid"', 'ReturnType=""']) {
+    const result = generate(type(`<Intrinsic Name="get" Expression="value" ${invalid}/>` + display("{get()}")));
+    assert.equal(result.status, "failure", invalid);
+    assert.ok(result.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE_VALUE"), invalid);
+  }
+});
+
+test("debugger-extension Intrinsics report an explicit unsupported evaluator diagnostic", () => {
+  const declarations = '<Intrinsic Name="native" SourceId="FA88A41F-A641-47C8-8373-4889B7564FCF" ' +
+    'LanguageId="3A12D0B7-C26C-11D0-B442-00A0244A1DD2" Id="1" ReturnType="int">' +
+    '<Parameter Type="void*"/></Intrinsic>';
+  const result = generate(type(declarations + display("ok")));
+  assert.equal(result.status, "failure");
+  assert.equal(result.diagnostics.some(({ code }) => code === "NV_ATTRIBUTE"), false);
+  assert.equal(result.diagnostics.some(({ code }) => code === "NV_ELEMENT"), false);
+  assert.ok(result.diagnostics.some(({ code, message }) => code === "NV_INTRINSIC" && /Expression|evaluator/.test(message)));
+  assert.equal(result.coverage.rules[0].status, "error");
+});
+
+test("parameterized expression-defined Intrinsics resolve parameters and arguments", () => {
+  const declarations = '<Intrinsic Name="add" Expression="left + right">' +
+    '<Parameter Type="int" Name="left"/><Parameter Type="int" Name="right"/></Intrinsic>';
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(type(declarations + display("{add(value, 2)}") +
+      expand(item("add(value, 3)"))), undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /def _intrinsic_s1_t1_0\(value, \*_args\):/);
+    assert.match(result.code, /_intrinsic_s1_t1_0\(value, _member\(value, "value"\), _constant\(value, "2"\)\)/);
+    assert.match(result.code, /_args\[0\]/);
+    assert.match(result.code, /_args\[1\]/);
+  }
+  for (const call of ["add(value)", "add(value, 1, 2)"]) {
+    const result = generate(type(declarations + display(`{${call}}`)));
+    assert.equal(result.status, "failure", call);
+    assert.ok(result.diagnostics.some(({ code }) => code === "NV_UNSUPPORTED_CALL"), call);
+  }
+  for (const parameter of ['<Parameter Type="int"/>', '<Parameter Name="value"/>',
+    '<Parameter Type="int" Name="value"/><Parameter Type="int" Name="value"/>']) {
+    const result = generate(type(`<Intrinsic Name="get" Expression="value">${parameter}</Intrinsic>` + display("{get()}")));
+    assert.equal(result.status, "failure", parameter);
+    assert.ok(result.diagnostics.some(({ code }) => code === "NV_INTRINSIC"), parameter);
+  }
+});
+
+test("global expression-defined Intrinsics are emitted once and local definitions shadow them", () => {
+  const globalIntrinsic = '<Intrinsic Name="double_it" Expression="arg * 2"><Parameter Type="int" Name="arg"/></Intrinsic>';
+  const xml = globalIntrinsic +
+    type(display("{double_it(value)}"), "GlobalUser") +
+    type('<Intrinsic Name="double_it" Expression="value + 100"/>' + display("{double_it()}"), "LocalUser");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /def _intrinsic_g0\(value, \*_args\):/);
+    assert.match(result.code, /_intrinsic_g0\(value, _member\(value, "value"\)\)/);
+    assert.match(result.code, /def _intrinsic_s1_t2_0\(value\):/);
+    assert.match(result.code, /_intrinsic_s1_t2_0\(value\)/);
+    assert.equal((result.code.match(/def _intrinsic_g0\(/gu) ?? []).length, 1);
+  }
+});
+
+test("time_point intrinsic expansion graph stays within the static budget", () => {
+  const declarations = [
+    '<Intrinsic Name="z" Expression="(_MyDur._MyRep / (24 * 60 * 60 * 10000000ull)) + 719468"/>',
+    '<Intrinsic Name="era" Expression="(z() &gt;= 0 ? z() : z() - 146096) / 146097"/>',
+    '<Intrinsic Name="doe" Expression="(unsigned)(z() - era() * 146097)"/>',
+    '<Intrinsic Name="yoe" Expression="(doe() - doe()/1460 + doe()/36524 - doe()/146096) / 365"/>',
+    '<Intrinsic Name="doy" Expression="doe() - (365*yoe() + yoe()/4 - yoe()/100)"/>',
+    '<Intrinsic Name="mp" Expression="(5*doy() + 2)/153"/>',
+    '<Intrinsic Name="day" Expression="doy() - (153*mp()+2)/5 + 1"/>',
+    '<Intrinsic Name="month" Expression="mp() &lt; 10 ? mp()+3 : mp()-9"/>',
+    '<Intrinsic Name="year" Expression="((long long)yoe()) + era() * 400 + (month() &lt; 2)"/>',
+  ].join("");
+  const xml = type(declarations + display("{year(),d}-{month()/10,d}{month()%10,d}-{day()/10,d}{day()%10,d}"), "TimePoint");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.equal(result.diagnostics.some(({ code }) => code === "NV_INTRINSIC_LIMIT"), false);
+  }
+});
+
 for (const [declarations, body, expected] of [
   ['<Intrinsic Name="self" Expression="self()"/>', "{self()}", "NV_INTRINSIC_RECURSION"],
   ['<Intrinsic Name="one" Expression="two()"/><Intrinsic Name="two" Expression="one()"/>', "{one()}", "NV_INTRINSIC_RECURSION"],
   ['<Intrinsic Name="get" Expression="value"/>', "{get(1)}", "NV_UNSUPPORTED_CALL"],
   ['<Intrinsic Name="get" Expression="value"/>', "{ptr-&gt;get()}", "NV_UNSUPPORTED_CALL"],
   ['<Intrinsic Name="bad" Expression="inferior()"/>', "{bad()}", "NV_UNSUPPORTED_CALL"],
-  ['<Intrinsic Name="get" Expression="arg"><Parameter Type="int" Name="arg"/></Intrinsic>', "{get()}", "NV_ELEMENT"],
+  ['<Intrinsic Name="get" Expression="arg"><Parameter Type="int" Name="arg"/></Intrinsic>', "{get()}", "NV_UNSUPPORTED_CALL"],
   ['<Intrinsic Name="invalid-name" Expression="1"/>', "test", "NV_INTRINSIC"],
-  ['<Intrinsic Name="get" Id="10"/>', "test", "NV_ATTRIBUTE"],
+  ['<Intrinsic Name="get" Id="10"/>', "test", "NV_INTRINSIC"],
 ]) {
   test("rejects unsafe or unsupported intrinsic " + declarations, () => {
     const result = generate(type(declarations + display(body)));
@@ -995,6 +1127,63 @@ test("StringView accepts no-address modifiers and length-qualified array formats
     "<StringView>data(),[size()]na</StringView>"));
   assert.equal(intrinsic.status, "success", JSON.stringify(intrinsic.diagnostics));
   assert.match(intrinsic.code, /"s8b"/);
+});
+
+test("named casts and void comma conditions parse and generate", () => {
+  for (const [text, type] of [
+    ["reinterpret_cast<$T1 *>(_Ptr)", "$T1 *"],
+    ["reinterpret_cast<char*>(_Ptr) - 16", "char *"],
+    ["static_cast<unsigned int>(x)", "unsigned int"],
+    ["const_cast<char *>(ptr)", "char *"],
+  ]) {
+    const parsed = parseExpression(text);
+    if (text.startsWith("reinterpret_cast<char*>(_Ptr) -")) {
+      assert.equal(parsed.expression.kind, "binary", text);
+      assert.equal(parsed.expression.left.kind, "cast", text);
+      assert.equal(parsed.expression.left.type, type, text);
+    } else {
+      assert.equal(parsed.expression.kind, "cast", text);
+      assert.equal(parsed.expression.type, type, text);
+    }
+  }
+  const xml = type(display("comma", 'Condition="(void)((_Mybase *)this)->_Myfirst._Val, true"'));
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /if _truth\(_sequence\(/);
+    const validated = generate(type(display("comma",
+      'Optional="true" Condition="(void)((_Mybase *)this)->_Myfirst._Val, true"')), undefined, target);
+    assert.equal(validated.status, "success", JSON.stringify(validated.diagnostics));
+    assert.match(validated.code, /_logical_type\(value, _sequence_type\(/);
+  }
+});
+
+test("parameterized Intrinsic type queries pass call argument counts", () => {
+  const declarations = '<Intrinsic Name="add" Expression="left + right">' +
+    '<Parameter Type="int" Name="left"/><Parameter Type="int" Name="right"/></Intrinsic>';
+  const xml = type(declarations + display("{add(value, 2)}"), "OptionalIntrinsic", 'Optional="true"');
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /_intrinsic_s1_t1_0_type\(value, .+, .+\)/);
+    assert.doesNotMatch(result.code, /_intrinsic_s1_t1_0_type\(value\)/);
+  }
+});
+
+test("intrinsic arguments still validate local addresses", () => {
+  const declarations = '<Intrinsic Name="id" Expression="arg"><Parameter Type="int" Name="arg"/></Intrinsic>';
+  const custom = generate(type(declarations + expand(
+    '<CustomListItems><Variable Name="v" InitialValue="1"/><Item Name="x">id(&amp;v)</Item></CustomListItems>'),
+  "IntrinsicLocal"));
+  assert.equal(custom.status, "failure");
+  assert.ok(custom.diagnostics.some(({ code }) => code === "NV_LOCAL_ADDRESS"));
+
+  const nested = generate(type(
+    '<Intrinsic Name="id" Expression="arg"><Parameter Type="int" Name="arg"/></Intrinsic>' +
+    '<Intrinsic Name="wrap" Expression="id(&amp;arg)"><Parameter Type="int" Name="arg"/></Intrinsic>' +
+    display("{wrap(value)}"), "IntrinsicParameterLocal"));
+  assert.equal(nested.status, "failure");
+  assert.ok(nested.diagnostics.some(({ code }) => code === "NV_LOCAL_ADDRESS"));
 });
 
 test("qualified, const, alias and template cast types parse", () => {
