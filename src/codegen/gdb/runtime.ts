@@ -27,11 +27,11 @@ def _layout_type(value):
 
 
 def _local_layout(value):
-    return value if isinstance(value, gdb.Type) else _layout_type(value)
+    return value if value is _UNKNOWN_TYPE or isinstance(value, gdb.Type) else _layout_type(value)
 
 
 def _void_type(tp):
-    return tp.code == gdb.TYPE_CODE_VOID
+    return False if tp is _UNKNOWN_TYPE else tp.code == gdb.TYPE_CODE_VOID
 
 
 def _type(value):
@@ -39,6 +39,8 @@ def _type(value):
 
 
 def _type_kind(tp):
+    if tp is _UNKNOWN_TYPE:
+        return "other"
     code = tp.code
     if code == gdb.TYPE_CODE_BOOL:
         return "bool"
@@ -56,7 +58,7 @@ def _kind(value):
 
 
 def _is_array_type(tp):
-    return tp.code == gdb.TYPE_CODE_ARRAY
+    return False if tp is _UNKNOWN_TYPE else tp.code == gdb.TYPE_CODE_ARRAY
 
 
 def _array_address(value):
@@ -69,6 +71,8 @@ def _array_address(value):
 
 
 def _type_size(tp):
+    if tp is _UNKNOWN_TYPE:
+        return 1
     size = tp.sizeof
     if not isinstance(size, int) or size < 1 or tp.code == gdb.TYPE_CODE_VOID:
         raise _RenderError("type has no object size")
@@ -76,6 +80,8 @@ def _type_size(tp):
 
 
 def _int_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return 64, False, 2
     tp = _integer_base(tp)
     if _type_kind(tp) not in ("int", "bool") or tp.sizeof > 8:
         raise _RenderError("expected an integer no wider than 64 bits")
@@ -85,10 +91,12 @@ def _int_type(tp):
 
 
 def _is_enum(tp):
-    return tp.code == gdb.TYPE_CODE_ENUM
+    return False if tp is _UNKNOWN_TYPE else tp.code == gdb.TYPE_CODE_ENUM
 
 
 def _integer_base(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.target().strip_typedefs().unqualified() if _is_enum(tp) else tp
 
 
@@ -208,14 +216,20 @@ def _address_of(value):
 
 
 def _pointee(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.target().strip_typedefs().unqualified()
 
 
 def _pointer_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.pointer()
 
 
 def _member_type(tp, name, depth=0):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     try:
         tp = tp.strip_typedefs().unqualified()
     except gdb.error:
@@ -244,6 +258,8 @@ def _member_type(tp, name, depth=0):
 
 
 def _index_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     if tp.code not in (gdb.TYPE_CODE_ARRAY, gdb.TYPE_CODE_PTR):
         raise _RenderError("expected array or pointer type")
     return _pointee(tp)
@@ -553,6 +569,18 @@ def _synthetic_entry(value):
 
 
 def _item_format_type(tp, specification):
+    if tp is _UNKNOWN_TYPE:
+        if specification in _string_formats:
+            return "string"
+        if specification == "array":
+            return "array"
+        if specification == "en":
+            return "enum"
+        if specification in ("na", "nd"):
+            return "nested"
+        if specification not in ("d", "g", "e", "f"):
+            raise _RenderError("unsupported Item format")
+        return "float" if specification in ("e", "f") else "int"
     if tp is _STRING_LITERAL_TYPE:
         if specification in _string_formats:
             return "string"
@@ -607,6 +635,10 @@ def _member(value, name):
 
 
 def _deref(value):
+    if _kind(value) != "pointer":
+        value = _smart_pointer_operand(value, "dereference")
+        if value is None:
+            raise _RenderError("expected pointer")
     if not _address(value):
         raise _RenderError("cannot dereference null")
     _type_size(_pointee(_type(value)))
@@ -771,6 +803,10 @@ def _element_type(value):
 
 
 def _index(value, index):
+    if _kind(value) != "pointer" and not _is_array_type(_type(value)):
+        value = _smart_pointer_operand(value, "index")
+        if value is None:
+            raise _RenderError("expected an array or pointer")
     _, available = _element_type(value)
     if available is None:
         return _deref(_offset(value, index))
@@ -797,6 +833,21 @@ def _raw_segment(value):
 def _type_name(value):
     tp = _layout_type(value)
     return (tp.name or tp.tag) if tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION) else None
+
+
+def _character_format(tp):
+    try:
+        tp = tp.strip_typedefs().unqualified()
+    except gdb.error:
+        return None
+    name = (tp.name or tp.tag or "").replace("const ", "").replace("volatile ", "").strip()
+    if name not in ("char", "signed char", "unsigned char", "char8_t", "wchar_t", "char16_t", "char32_t") and tp.code != gdb.TYPE_CODE_CHAR:
+        return None
+    try:
+        width = _type_size(tp)
+    except _EXPECTED:
+        return None
+    return {1: "s8b", 2: "sub", 4: "s32b"}.get(width)
 
 
 def _type_names(value):

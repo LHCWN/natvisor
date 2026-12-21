@@ -78,6 +78,9 @@ const itemFormats: ReadonlySet<Format> = new Set([
   "d", "g", "e", "f", "en", "s", "s8", "su", "s32", "sb", "s8b", "sub", "s32b",
   "na", "nd", "array",
 ]);
+const smartPointerFormats: ReadonlySet<Format> = new Set([
+  "s", "s8", "su", "s32", "sb", "s8b", "sub", "s32b",
+]);
 
 function validateLocalAddresses(expr: Expression): void {
   if (localReinterpretation(expr)) return;
@@ -493,7 +496,7 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
     return attempt(element, () => parseTypePattern(element.attributes.get("Name") ?? "")) ?? null;
   });
   const intrinsics = parseIntrinsics(elements.filter((element) => element.tag === "Intrinsic"));
-  const smartPointers = elements.filter((element) => element.tag === "SmartPointer").map((element) => {
+  const smartPointers = elements.filter((element) => element.tag === "SmartPointer").map((element): SmartPointer | undefined => {
     check(element, ["Usage", "DefaultExpansion", "Condition", "Optional", ...viewAttributes], true);
     return attempt(element, () => {
       const usage = element.attributes.get("Usage") ?? "Minimal";
@@ -502,13 +505,16 @@ function parseRule(source: string, sourceIndex: number, id: string, node: Elemen
       }
       const defaultExpansion = element.attributes.has("DefaultExpansion") ? boolean(element, "DefaultExpansion") : true;
       const parsed = parseExpression(element.text, false, resolveIntrinsic);
-      if (parsed.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
-      if (parsed.format && parsed.format !== "na" && parsed.format !== "nd") {
+      const format = parsed.format && parsed.format !== "na" && parsed.format !== "nd" ? parsed.format : undefined;
+      if (format && !smartPointerFormats.has(format)) {
         throw new InputError("NV_FORMAT", `Format ${parsed.format} is unsupported in this expression`);
       }
       validateLocalAddresses(parsed.expression);
+      if (parsed.length) validateLocalAddresses(parsed.length);
       return {
         usage, defaultExpansion, expression: parsed.expression,
+        ...(format ? { format } : {}), ...(parsed.length ? { length: parsed.length } : {}),
+        ...(parsed.view ? { view: parsed.view } : {}),
         noAddress: parsed.format === "na" || Boolean(parsed.noAddress),
         noDerived: parsed.format === "nd" || Boolean(parsed.noDerived),
         ...guard(element),

@@ -223,7 +223,7 @@ interface SummaryTargetFact {
 }
 
 interface DependencyFact {
-  readonly feature: "DisplayString" | "ExpandedItem" | "Item";
+  readonly feature: "DisplayString" | "ExpandedItem" | "Item" | "SmartPointer";
   readonly expression: Expression;
   readonly scope: ViewFilter;
   readonly view?: string;
@@ -439,6 +439,26 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
       }
     }
   };
+  const addSmartPointer = (pointer: (typeof rule.smartPointers)[number]): void => {
+    const target = summaryTarget(pointer.expression, rule, declared);
+    if (target?.noRule) return;
+    facts.push({
+      feature: "SmartPointer", expression: pointer.expression,
+      scope: intersectFilters(rule, pointer), conditions: withCondition([], pointer),
+      ...(pointer.view !== undefined ? { view: pointer.view } : {}),
+      ...(target?.patterns !== undefined ? { target: target.patterns } : {}),
+    });
+  };
+  if (rule.displays.every(canSkip)) {
+    for (const pointer of rule.smartPointers) {
+      if (!pointer.format && pointer.noAddress) addSmartPointer(pointer);
+    }
+  }
+  if (rule.expansion === undefined) {
+    for (const pointer of rule.smartPointers) {
+      if (pointer.defaultExpansion && !pointer.noDerived) addSmartPointer(pointer);
+    }
+  }
   for (const display of reachableDisplays(rule.displays)) addDisplay(display, rule, []);
   visit(rule.expansion, rule, []);
   return facts;

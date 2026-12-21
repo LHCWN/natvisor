@@ -346,4 +346,79 @@
     <DisplayString>{getOpcodeName(SubclassID - InstructionVal)}</DisplayString>
     <Expand/>
   </Type>
+  <Type Name="SmartItem">
+    <DisplayString>item={value}</DisplayString>
+    <Expand><Item Name="value">value</Item></Expand>
+  </Type>
+  <Type Name="SmartDefault&lt;*&gt;">
+    <SmartPointer Usage="Minimal">ptr</SmartPointer>
+  </Type>
+  <Type Name="SmartPointee&lt;*&gt;">
+    <SmartPointer Usage="Minimal">ptr,na</SmartPointer>
+  </Type>
+  <Type Name="SmartNoExpand&lt;*&gt;">
+    <SmartPointer Usage="Minimal" DefaultExpansion="false">ptr,na</SmartPointer>
+  </Type>
+  <Type Name="SmartIndexable&lt;*&gt;">
+    <SmartPointer Usage="Indexable">ptr,na</SmartPointer>
+  </Type>
+  <Type Name="SmartText">
+    <SmartPointer Usage="Minimal">ptr,s8</SmartPointer>
+  </Type>
+  <Type Name="SmartInferred">
+    <SmartPointer Usage="Minimal">ptr</SmartPointer>
+  </Type>
+  <Type Name="SmartMinimal">
+    <SmartPointer Usage="Minimal">ptr</SmartPointer>
+    <DisplayString>{(*this)[0]}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="SmartSelf" Optional="true">
+    <SmartPointer Usage="Minimal">ptr,na</SmartPointer>
+    <DisplayString>self={**this}</DisplayString>
+    <Expand/>
+  </Type>
+  <Type Name="SmartConditional">
+    <SmartPointer Usage="Minimal">empty ? nullptr : ptr,na</SmartPointer>
+  </Type>
+  <Type Name="SmartNoDerived">
+    <SmartPointer Usage="Minimal">ptr,nand</SmartPointer>
+  </Type>
+  <Type Name="SmartWide">
+    <SmartPointer Usage="Minimal">ptr,su</SmartPointer>
+  </Type>
+  <Type Name="SmartOps" Optional="true">
+    <DisplayString>deref={*item}, arrow={item-&gt;value}, index={numbers[2]}, plus={*(numbers + 1)}, minus={*(mid - 1)}, eq={item == nullptr}, ne={item != nullptr}, null={nullable == nullptr}</DisplayString>
+    <Expand>
+      <Item Name="deref">(*item).value</Item>
+      <Item Name="extra">item-&gt;extra</Item>
+      <Item Name="index">numbers[2]</Item>
+      <Item Name="plus">*(numbers + 1)</Item>
+      <Item Name="minus">*(mid - 1)</Item>
+      <Item Name="eq">item == nullptr</Item>
+      <Item Name="ne">item != nullptr</Item>
+      <Item Name="null">nullable == nullptr</Item>
+      <Item Name="formatted">*numbers,d</Item>
+      <Item Name="string">text-&gt;text,s8</Item>
+    </Expand>
+  </Type>
+  <Type Name="SmartCustom" Optional="true">
+    <DisplayString>custom</DisplayString>
+    <Expand><CustomListItems>
+      <Variable Name="first" InitialValue="*numbers"/>
+      <Item Name="first">first</Item>
+    </CustomListItems></Expand>
+  </Type>
+  <Type Name="SmartViewItem">
+    <DisplayString>viewitem={value}</DisplayString>
+    <Expand><Item Name="value">value</Item></Expand>
+  </Type>
+  <Type Name="SmartView">
+    <SmartPointer IncludeView="detail" Usage="Minimal">ptr,na</SmartPointer>
+    <DisplayString IncludeView="detail">{*ptr}</DisplayString>
+  </Type>
+  <Type Name="SmartViewOwner">
+    <DisplayString>{child,view(detail)}</DisplayString>
+    <Expand><ExpandedItem>child,view(detail)</ExpandedItem></Expand>
+  </Type>
 </AutoVisualizer>

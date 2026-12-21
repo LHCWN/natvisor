@@ -716,6 +716,56 @@ test("SmartPointer declarations parse and validate declarative pointer metadata"
   assert.equal(metadataOnly.status, "success", JSON.stringify(metadataOnly.diagnostics));
 });
 
+test("SmartPointer emits default summary, string view, and expansion behavior", () => {
+  const xml = [
+    type('<SmartPointer Usage="Minimal">ptr,na</SmartPointer>', "Pointer"),
+    type('<SmartPointer Usage="Indexable">text,su</SmartPointer>', "TextPointer"),
+    type('<SmartPointer Usage="Minimal" DefaultExpansion="false">ptr</SmartPointer>', "NoExpand"),
+  ].join("\n");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+    assert.match(result.code, /def _smart_pointer_0\(value, view=_DEFAULT_VIEW\):/);
+    assert.match(result.code, /return \(_member\(value, "ptr"\), "Minimal", True, True, False, None, None, None\)/);
+    assert.match(result.code, /return \(_member\(value, "text"\), "Indexable", True, False, False, "su", None, None\)/);
+    assert.match(result.code, /_rule_0 = \("s1:t1", _summary_0, _children_0,/);
+    assert.match(result.code, /_rule_2 = \("s1:t3", _summary_2, None,/);
+    assert.match(result.code, /def _summary_0\(value, view=_DEFAULT_VIEW, depth=0, text=False\):/);
+    assert.match(result.code, /_smart_pointer_string_view\(value, _entry, view, depth\)/);
+    assert.match(result.code, /_smart_pointer_display\(value, _entry, view, depth\)/);
+    assert.match(result.code, /def _children_0\(value, depth, budget, view=_DEFAULT_VIEW\):/);
+    assert.match(result.code, /yield from _smart_pointer_expand\(value, _entry, depth, budget, view\)/);
+    assert.match(result.code, /yield _raw_expand\(value\)/);
+    assert.match(result.code, /_smart_pointer_operand/);
+  }
+});
+
+test("SmartPointer accepts string formats and optional guards", () => {
+  for (const text of ["ptr,s", "ptr,s8b", "ptr,su", "ptr,s32b", "ptr,[n]su", "ptr,view(detail)"]) {
+    const result = generate(type(`<SmartPointer Usage="Minimal">${text}</SmartPointer>` + display("ok"), "Smart"));
+    assert.equal(result.status, "success", text + " " + JSON.stringify(result.diagnostics));
+  }
+  const guarded = generate(type('<SmartPointer Optional="true">missing</SmartPointer>' +
+    '<SmartPointer Usage="Indexable" Condition="ready">ptr</SmartPointer>' + display("{*ptr}"), "Guarded"));
+  assert.equal(guarded.status, "success", JSON.stringify(guarded.diagnostics));
+  assert.match(guarded.code, /_try_layout\(lambda: \(_member\(value, "missing"\), "Minimal"/);
+  assert.match(guarded.code, /if _truth\(_member\(value, "ready"\)\):/);
+});
+
+test("partial mode tracks SmartPointer default visualization dependencies", () => {
+  const xml = [
+    type(display("{bad()}"), "Child"),
+    type('<SmartPointer Usage="Minimal">ptr,na</SmartPointer>', "PointerDefaultNa"),
+    type('<SmartPointer Usage="Minimal">ptr</SmartPointer>' + display("ok"), "PointerDisplayExpansion"),
+    type('<SmartPointer Usage="Indexable">ptr</SmartPointer>' + expand(""), "AddressOnly"),
+    type('<SmartPointer Usage="Minimal" DefaultExpansion="false">ptr</SmartPointer>', "NoExpand"),
+  ].join("\n");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "skipped", "accepted", "accepted"]);
+});
+
 test("partial dependency analysis uses view visibility and known scalar casts", () => {
   const xml = [
     type(display("{unsupported()}"), "Child", 'IncludeView="debug"'),

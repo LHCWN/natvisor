@@ -170,6 +170,9 @@ export interface SmartPointer extends Guard {
   readonly usage: "Minimal" | "Indexable";
   readonly defaultExpansion: boolean;
   readonly expression: Expression;
+  readonly format?: Format;
+  readonly length?: Expression;
+  readonly view?: string;
   readonly noAddress: boolean;
   readonly noDerived: boolean;
 }

@@ -34,11 +34,11 @@ def _layout_type(value):
 
 
 def _local_layout(value):
-    return value if isinstance(value, lldb.SBType) else _layout_type(value)
+    return value if value is _UNKNOWN_TYPE or isinstance(value, lldb.SBType) else _layout_type(value)
 
 
 def _void_type(tp):
-    return tp.GetBasicType() == lldb.eBasicTypeVoid
+    return False if tp is _UNKNOWN_TYPE else tp.GetBasicType() == lldb.eBasicTypeVoid
 
 
 def _type(value):
@@ -46,6 +46,8 @@ def _type(value):
 
 
 def _type_kind(tp):
+    if tp is _UNKNOWN_TYPE:
+        return "other"
     flags = tp.GetTypeFlags()
     if tp.GetBasicType() == lldb.eBasicTypeBool:
         return "bool"
@@ -63,7 +65,7 @@ def _kind(value):
 
 
 def _is_array_type(tp):
-    return tp.IsArrayType()
+    return False if tp is _UNKNOWN_TYPE else tp.IsArrayType()
 
 
 def _array_address(value):
@@ -82,6 +84,8 @@ def _array_address(value):
 
 
 def _type_size(tp):
+    if tp is _UNKNOWN_TYPE:
+        return 1
     size = tp.GetByteSize()
     if not tp.IsValid() or not size or tp.GetBasicType() == lldb.eBasicTypeVoid:
         raise _RenderError("type has no object size")
@@ -89,6 +93,8 @@ def _type_size(tp):
 
 
 def _int_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return 64, False, 2
     tp = _integer_base(tp)
     kind = _type_kind(tp)
     if kind not in ("int", "bool") or tp.GetByteSize() > 8:
@@ -107,10 +113,12 @@ def _read_scalar(value, signed):
 
 
 def _is_enum(tp):
-    return tp.GetTypeClass() == lldb.eTypeClassEnumeration
+    return False if tp is _UNKNOWN_TYPE else tp.GetTypeClass() == lldb.eTypeClassEnumeration
 
 
 def _integer_base(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.GetEnumerationIntegerType().GetCanonicalType().GetUnqualifiedType() if _is_enum(tp) else tp
 
 
@@ -240,14 +248,20 @@ def _address_of(value):
 
 
 def _pointee(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.GetPointeeType().GetCanonicalType().GetUnqualifiedType()
 
 
 def _pointer_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     return tp.GetPointerType()
 
 
 def _member_type(tp, name, depth=0):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     if not tp.IsValid() or depth >= _MAX_DEPTH:
         raise _RenderError("unavailable layout for member " + name)
     fields = [tp.GetFieldAtIndex(index) for index in range(tp.GetNumberOfFields())]
@@ -268,6 +282,8 @@ def _member_type(tp, name, depth=0):
 
 
 def _index_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     if tp.IsPointerType():
         return _pointee(tp)
     if tp.IsArrayType():
@@ -625,6 +641,18 @@ def _make_float(context, tp, number, name="value"):
 
 
 def _item_format_type(tp, specification):
+    if tp is _UNKNOWN_TYPE:
+        if specification in _string_formats:
+            return "string"
+        if specification == "array":
+            return "array"
+        if specification == "en":
+            return "enum"
+        if specification in ("na", "nd"):
+            return "nested"
+        if specification not in ("d", "g", "e", "f"):
+            raise _RenderError("unsupported Item format")
+        return "float" if specification in ("e", "f") else "int"
     if tp is _STRING_LITERAL_TYPE:
         if specification in _string_formats:
             return "string"
@@ -853,6 +881,10 @@ def _at_address(value, address, tp):
 
 
 def _deref(value):
+    if _kind(value) != "pointer":
+        value = _smart_pointer_operand(value, "dereference")
+        if value is None:
+            raise _RenderError("expected pointer")
     address = _address(value)
     if not address:
         raise _RenderError("cannot dereference null")
@@ -886,6 +918,10 @@ def _element_type(value):
 
 
 def _index(value, index):
+    if _kind(value) != "pointer" and not _is_array_type(_type(value)):
+        value = _smart_pointer_operand(value, "index")
+        if value is None:
+            raise _RenderError("expected an array or pointer")
     element, available = _element_type(value)
     if available is None:
         base = _address(value)
@@ -910,6 +946,20 @@ def _type_name(value):
     if tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion):
         return tp.GetName()
     return None
+
+
+def _character_format(tp):
+    if not tp.IsValid():
+        return None
+    tp = tp.GetCanonicalType().GetUnqualifiedType()
+    name = tp.GetName() or ""
+    if name not in ("char", "signed char", "unsigned char", "char8_t", "wchar_t", "char16_t", "char32_t"):
+        return None
+    try:
+        width = _type_size(tp)
+    except _EXPECTED:
+        return None
+    return {1: "s8b", 2: "sub", 4: "s32b"}.get(width)
 
 
 def _type_names(value):

@@ -6,6 +6,62 @@ class _RenderError(Exception):
 
 
 _STRING_LITERAL_TYPE = object()
+_UNKNOWN_TYPE = object()
+_ACTIVE_VIEW = [_DEFAULT_VIEW]
+
+
+class _ViewScope:
+    def __init__(self, view):
+        self.view = view
+        self.previous = None
+
+    def __enter__(self):
+        self.previous = _ACTIVE_VIEW[0]
+        _ACTIVE_VIEW[0] = self.view
+        return self
+
+    def __exit__(self, *_):
+        _ACTIVE_VIEW[0] = self.previous
+        return False
+
+
+def _view_scope(view):
+    return _ViewScope(view)
+
+
+def _view_aware(index):
+    def decorate(function):
+        def wrapper(*args, **kwargs):
+            if "view" in kwargs:
+                view = kwargs["view"]
+            elif len(args) > index:
+                view = args[index]
+            else:
+                view = _DEFAULT_VIEW
+            with _view_scope(view):
+                return function(*args, **kwargs)
+        return wrapper
+    return decorate
+
+
+def _view_aware_generator(index):
+    def decorate(function):
+        def wrapper(*args, **kwargs):
+            if "view" in kwargs:
+                view = kwargs["view"]
+            elif len(args) > index:
+                view = args[index]
+            else:
+                view = _DEFAULT_VIEW
+            with _view_scope(view):
+                yield from function(*args, **kwargs)
+        return wrapper
+    return decorate
+
+
+def _view_generator(iterator, view):
+    with _view_scope(view):
+        yield from iterator
 
 
 def _split_type_name(name):
@@ -195,6 +251,8 @@ def _float_usual(context, a, b):
 
 
 def _promote(context, tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     if _type_kind(tp) == "float":
         return tp
     tp = _integer_base(tp)
@@ -233,13 +291,27 @@ def _try_layout(probe):
 
 
 def _pointer_layout(tp):
+    if tp is _UNKNOWN_TYPE:
+        return _UNKNOWN_TYPE
     if _type_kind(tp) != "pointer":
         raise _RenderError("expected pointer type")
     return _pointee(tp)
 
 
+def _deref_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return _UNKNOWN_TYPE
+    if _type_kind(tp) == "pointer":
+        return _pointee(tp)
+    return _UNKNOWN_TYPE
+
+
 def _indexed_type(tp, index_type):
     _int_type(index_type)
+    if tp is _UNKNOWN_TYPE:
+        return _UNKNOWN_TYPE
+    if _type_kind(tp) != "pointer" and not _is_array_type(tp):
+        return _UNKNOWN_TYPE
     return _index_type(tp)
 
 
@@ -247,6 +319,8 @@ def _cast_type(context, name, operand):
     target = _named_type(context, name)
     if name == "bool":
         return _logical_type(context, operand)
+    if operand is _UNKNOWN_TYPE:
+        return target
     target_kind, operand_kind = _type_kind(target), _type_kind(operand)
     if target_kind == "pointer":
         if operand_kind != "pointer":
@@ -320,6 +394,8 @@ def _sizeof_type(context, name):
 
 def _logical_type(context, *types):
     for scalar in types:
+        if scalar is _UNKNOWN_TYPE:
+            continue
         if _type_kind(scalar) not in ("bool", "int", "pointer", "float"):
             raise _RenderError("expected scalar type in condition")
     return _named_type(context, "bool")
@@ -328,7 +404,17 @@ def _logical_type(context, *types):
 def _binary_type(context, op, left, right):
     if op in ("&&", "||"):
         return _logical_type(context, left, right)
-    lp, rp = _type_kind(left) == "pointer", _type_kind(right) == "pointer"
+    if left is _UNKNOWN_TYPE or right is _UNKNOWN_TYPE:
+        if op in ("==", "!=", "<", "<=", ">", ">="):
+            return _named_type(context, "bool")
+        return _UNKNOWN_TYPE
+    left_kind, right_kind = _type_kind(left), _type_kind(right)
+    if "other" in (left_kind, right_kind):
+        if op in ("==", "!="):
+            return _named_type(context, "bool")
+        if op in ("+", "-"):
+            return _UNKNOWN_TYPE
+    lp, rp = left_kind == "pointer", right_kind == "pointer"
     if lp or rp:
         if lp != rp:
             _int_type(right if lp else left)
@@ -339,7 +425,6 @@ def _binary_type(context, op, left, right):
         if lp != rp and (op == "+" or (op == "-" and lp)):
             return left if lp else right
         raise _RenderError("unsupported pointer operation")
-    left_kind, right_kind = _type_kind(left), _type_kind(right)
     if left_kind == "float" or right_kind == "float":
         if left_kind not in ("int", "bool", "float") or right_kind not in ("int", "bool", "float"):
             raise _RenderError("unsupported floating-point operand")
@@ -361,22 +446,33 @@ def _conditional_type(context, condition, yes, no):
 def _ternary_type(context, yes, no):
     if yes == no:
         return yes
+    if yes is _UNKNOWN_TYPE or no is _UNKNOWN_TYPE:
+        return _UNKNOWN_TYPE
     yes_kind, no_kind = _type_kind(yes), _type_kind(no)
     if yes_kind in ("int", "bool") and no_kind in ("int", "bool"):
         return _usual(context, yes, no)
     if yes_kind == "float" or no_kind == "float":
         if yes_kind in ("int", "bool", "float") and no_kind in ("int", "bool", "float"):
             return _float_usual(context, yes, no)
+    if yes_kind == "pointer" and no_kind == "pointer":
+        if _void_type(_pointee(yes)) and not _void_type(_pointee(no)):
+            return no
+        return yes
     raise _RenderError("conditional arms have unsupported mixed types")
 
 
 def _ternary(context, condition, yes, no, yes_type, no_type):
     tp = _ternary_type(context, yes_type, no_type)
     value = yes() if condition else no()
+    if tp is _UNKNOWN_TYPE:
+        return value
     if _type(value) == tp:
         return value
     if _type_kind(tp) == "float":
         return _make_float(context, tp, _narrow_float(_numeric_float(value), tp))
+    if _type_kind(tp) == "pointer":
+        number = _address(value) if _kind(value) == "pointer" else _integer(value)
+        return _make(context, tp, number)
     return _make_int(context, _integer(value), tp)
 
 
@@ -534,6 +630,24 @@ def _float_binary(context, op, left, right):
 
 
 def _binary(context, op, left, right):
+    if op in ("==", "!="):
+        if _kind(left) == "other":
+            left = _smart_pointer_operand(left, "compare")
+            if left is None:
+                raise _RenderError("unsupported smart pointer comparison")
+        if _kind(right) == "other":
+            right = _smart_pointer_operand(right, "compare")
+            if right is None:
+                raise _RenderError("unsupported smart pointer comparison")
+    elif op in ("+", "-"):
+        if _kind(left) == "other":
+            left = _smart_pointer_operand(left, "offset")
+            if left is None:
+                raise _RenderError("unsupported smart pointer operation")
+        if _kind(right) == "other":
+            right = _smart_pointer_operand(right, "offset")
+            if right is None:
+                raise _RenderError("unsupported smart pointer operation")
     if "pointer" in (_kind(left), _kind(right)):
         return _pointer_op(context, op, left, right)
     if _kind(left) == "float" or _kind(right) == "float":
@@ -614,13 +728,14 @@ def _formatted_item(context, value, specification, length, view, depth, name, ru
         return _format_child(context, value, specification)
     selected_view = view if view is not None else _DEFAULT_VIEW
     def summary(_parent, _view, _depth):
-        if specification in _string_formats:
-            return _format(context, value, specification, length, selected_view, depth)
-        if specification == "array":
-            return _format(context, value, "array", length, selected_view, depth)
-        if specification in ("na", "nd", "nand") or view is not None:
-            return _nested_summary(value, selected_view, depth, "na" not in specification)
-        raise _RenderError("unsupported Item format")
+        with _view_scope(selected_view):
+            if specification in _string_formats:
+                return _format(context, value, specification, length, selected_view, depth)
+            if specification == "array":
+                return _format(context, value, "array", length, selected_view, depth)
+            if specification in ("na", "nd", "nand") or view is not None:
+                return _nested_summary(value, selected_view, depth, "na" not in specification)
+            raise _RenderError("unsupported Item format")
     return _make_synthetic(context, depth, selected_view, name, rule_id, summary, None, budget)
 
 
@@ -645,6 +760,84 @@ def _nested_summary(value, view, depth, include_address):
     raise _RenderError("no summary for nested visualization in view " + (view or "<default>"))
 
 
+_STRING_VIEW_FORMATS = {
+    "s": "sb", "sb": "sb", "s8": "s8b", "s8b": "s8b",
+    "su": "sub", "sub": "sub", "s32": "s32b", "s32b": "s32b",
+}
+
+
+def _smart_pointer_entry(value, view=None):
+    if view is None:
+        view = _ACTIVE_VIEW[0]
+    if _kind(value) != "other":
+        return None
+    rule = _select(value, view)
+    if rule is None or len(rule) < 7 or rule[6] is None:
+        return None
+    return rule[6](value, view)
+
+
+def _smart_pointer_operand(value, operation, view=None):
+    if view is None:
+        view = _ACTIVE_VIEW[0]
+    if _kind(value) == "pointer":
+        return value
+    entry = _smart_pointer_entry(value, view)
+    if entry is None:
+        return None
+    if operation in ("index", "offset") and entry[1] != "Indexable":
+        raise _RenderError("SmartPointer usage does not support " + operation)
+    pointer = entry[0]
+    if _kind(pointer) != "pointer":
+        raise _RenderError("SmartPointer expression must produce a pointer")
+    return pointer
+
+
+def _smart_pointer_string_format(pointer, format):
+    if format in _STRING_VIEW_FORMATS:
+        return _STRING_VIEW_FORMATS[format]
+    if format is not None:
+        return None
+    if _kind(pointer) != "pointer":
+        return None
+    return _character_format(_pointee(_type(pointer)))
+
+
+def _smart_pointer_string_view(value, entry, view, depth):
+    pointer, usage, default_expansion, no_address, no_derived, format, length, selected_view = entry
+    if _kind(pointer) != "pointer":
+        raise _RenderError("SmartPointer expression must produce a pointer")
+    string_format = _smart_pointer_string_format(pointer, format)
+    if string_format is None:
+        return None
+    if _address(pointer) == 0:
+        return ""
+    return _format(value, pointer, string_format, length, selected_view or view, depth)
+
+
+def _smart_pointer_display(value, entry, view, depth):
+    pointer, usage, default_expansion, no_address, no_derived, format, length, selected_view = entry
+    if _kind(pointer) != "pointer":
+        raise _RenderError("SmartPointer expression must produce a pointer")
+    selected = selected_view or view
+    if format is not None:
+        if _address(pointer) == 0:
+            return "0x0"
+        return _format(value, pointer, format, length, selected, depth)
+    if no_address:
+        return _nested_summary(pointer, selected, depth, False)
+    return _format(value, pointer, "", length, selected, depth)
+
+
+def _smart_pointer_expand(value, entry, depth, budget, view):
+    pointer, usage, default_expansion, no_address, no_derived, format, length, selected_view = entry
+    if _kind(pointer) != "pointer":
+        raise _RenderError("SmartPointer expression must produce a pointer")
+    if _address(pointer) == 0 or _void_type(_pointee(_type(pointer))):
+        return
+    yield from _expanded(pointer, depth, budget, no_derived, selected_view or view)
+
+
 _string_formats = ("s", "sb", "s8", "s8b", "su", "sub", "s32", "s32b")
 
 
@@ -665,6 +858,8 @@ def _string_element_type(tp, specification):
 
 
 def _display_type(tp, specification):
+    if tp is _UNKNOWN_TYPE:
+        return
     if tp is _STRING_LITERAL_TYPE:
         if specification not in _string_formats:
             raise _RenderError("string literal requires a string format")

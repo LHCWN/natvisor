@@ -138,6 +138,27 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("limited", "partial list", [child("initial", 11)], { error: "CustomListItems traversal budget exhausted" }),
     scenario("declarative_value", '"hello"'),
     scenario("declarative_instruction", '"ret"'),
+    scenario("smart_default", "^0x[0-9a-f]+$", [child("value", 42)], { summaryRegex: true }),
+    scenario("smart_default_null", "0x0"),
+    scenario("smart_pointee", "item=42", [child("value", 42)]),
+    scenario("smart_pointee_null", "0x0"),
+    scenario("smart_indexable", "item=42", [child("value", 42)]),
+    scenario("smart_ops", "deref=item=42, arrow=42, index=7, plus=6, minus=5, eq=false, ne=true, null=true", [
+      child("deref", 42), child("extra", 7), child("index", 7), child("plus", 6), child("minus", 5),
+      child("eq", "false", "bool"), child("ne", "true", "bool"), child("null", "true", "bool"),
+      child("formatted", 5), syntheticChild("string", '"hey"'),
+    ]),
+    scenario("smart_custom", "custom", [child("first", 5)]),
+    scenario("smart_view_owner", "viewitem=55", [child("value", 55)]),
+    scenario("smart_text", stringView ? "hello" : '"hello"'),
+    scenario("smart_wide", stringView ? "hé" : '"hé"'),
+    scenario("smart_inferred", stringView ? "infer" : "^0x[0-9a-f]+$", [], { summaryRegex: !stringView }),
+    scenario("smart_minimal", "^\\[natvisor .*: SmartPointer usage does not support index", [], { summaryRegex: true }),
+    scenario("smart_no_expand_null", "0x0", [child("marker", 11), ["ptr", "SmartItem *", "0x0"]]),
+    scenario("smart_self", "self=item=42"),
+    scenario("smart_conditional", "item=42", [child("value", 42)]),
+    scenario("smart_conditional_null", "0x0"),
+    scenario("smart_no_derived", "item=42", [child("value", 42), child("extra", 7)]),
   ];
 }
 

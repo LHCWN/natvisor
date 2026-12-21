@@ -35,6 +35,8 @@ def _custom_step(budget):
 
 
 def _local_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return tp
     kind = _type_kind(tp)
     if kind not in ("int", "bool", "pointer", "float"):
         raise _RenderError("visualizer variable requires a scalar or pointer type")
@@ -49,6 +51,8 @@ def _local_initial(value):
 
 
 def _assignment_type(target, source):
+    if target is _UNKNOWN_TYPE:
+        return target
     kind = _type_kind(_local_type(target))
     source_kind = _type_kind(source)
     if target == source:

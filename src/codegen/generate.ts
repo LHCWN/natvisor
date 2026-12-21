@@ -1,4 +1,4 @@
-import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, FormattedExpression, Guard, Rule, GenerationOptions, Synthetic, Target, ViewFilter } from "../model.js";
+import type { Candidate, CustomList, CustomStatement, Display, DisplayPart, Expansion, Expression, Format, FormattedExpression, Guard, Rule, GenerationOptions, SmartPointer, Synthetic, Target, ViewFilter } from "../model.js";
 import { localReinterpretation } from "../frontend/expressions.js";
 import { typeRegex } from "../frontend/types.js";
 import { canSkip, compareRulePrecedence, patterns, reachableDisplays } from "../semantics.js";
@@ -88,7 +88,7 @@ function expressionType(expr: Expression, layout: string, owner: string): string
     case "bool": return "_named_type(" + owner + ', "bool")';
     case "member": {
       const base = nested(expr.object);
-      return "_member_type(" + (expr.indirect ? "_pointer_layout(" + base + ")" : base) + ", " + literal(expr.name) + ")";
+      return "_member_type(" + (expr.indirect ? "_deref_type(" + base + ")" : base) + ", " + literal(expr.name) + ")";
     }
     case "index": return "_indexed_type(" + nested(expr.object) + ", " + nested(expr.index) + ")";
     case "cast": return "_cast_type(" + owner + ", " + literal(expr.type) + ", " + nested(expr.object) + ")";
@@ -100,7 +100,7 @@ function expressionType(expr: Expression, layout: string, owner: string): string
         return `_reinterpret_local_type(${owner}, _local_layout(_locals[${reinterpreted.slot}]), ${literal(reinterpreted.type)})`;
       }
       const type = nested(expr.object);
-      if (expr.operator === "*") return "_pointer_layout(" + type + ")";
+      if (expr.operator === "*") return "_deref_type(" + type + ")";
       if (expr.operator === "&") return "_pointer_type(" + type + ")";
       if (expr.operator === "!") return "_logical_type(" + owner + ", " + type + ")";
       return "_promote(" + owner + ", " + type + ")";
@@ -204,6 +204,53 @@ function formattedItemValue(
     ].join(", ") + ")";
   }
   return raw;
+}
+
+function smartPointerChecks(item: SmartPointer): string[] {
+  const type = typeQuery(item.expression);
+  const checks = ["_pointer_layout(" + type + ")"];
+  if (item.format) checks.push("_display_type(" + type + ", " + literal(item.format) + ")");
+  if (item.length) checks.push("_int_type(" + typeQuery(item.length) + ")");
+  return checks;
+}
+
+function hasDefaultSmartPointerExpansion(rule: Rule): boolean {
+  return rule.expansion === undefined && rule.smartPointers.some((item) => item.defaultExpansion);
+}
+
+function emitSmartPointer(out: Python, rule: Rule, index: number): void {
+  if (!rule.smartPointers.length) return;
+  out.line("@_view_aware(1)");
+  out.block(`def _smart_pointer_${index}(value, view=_DEFAULT_VIEW)`, () => {
+    for (const pointer of rule.smartPointers) {
+      const emitCandidate = () => {
+        const format = pointer.format ? literal(pointer.format) : "None";
+        const length = pointer.length ? "_integer(" + expression(pointer.length) + ")" : "None";
+        const selectedView = pointer.view ? literal(pointer.view) : "None";
+        const tuple = "(" + [
+          expression(pointer.expression), literal(pointer.usage),
+          pointer.defaultExpansion ? "True" : "False",
+          pointer.noAddress ? "True" : "False",
+          pointer.noDerived ? "True" : "False",
+          format, length, selectedView,
+        ].join(", ") + ")";
+        if (pointer.optional) {
+          const condition = pointer.condition ? " if _truth(" + expression(pointer.condition) + ") else None" : "";
+          out.line("candidate = _try_layout(lambda: " + tuple + condition + ")");
+          out.block("if candidate is not None", () => out.line("return candidate"));
+        } else if (pointer.condition) {
+          out.block("if _truth(" + expression(pointer.condition) + ")", () => out.line("return " + tuple));
+        } else {
+          out.line("return " + tuple);
+        }
+      };
+      const visible = viewCondition(pointer);
+      if (visible) out.block("if " + visible, emitCandidate);
+      else emitCandidate();
+    }
+    out.line("return None");
+  });
+  out.line();
 }
 
 function syntheticChecks(item: Synthetic): string[] {
@@ -384,6 +431,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[], rul
 }
 
 function emitCustomList(out: Python, list: CustomList, ruleId: string): void {
+  out.line("@_view_aware(1)");
   out.block("def " + list.binding + "_layout(value, view)", () => {
     out.line("_locals = []");
     for (const variable of list.variables) {
@@ -393,6 +441,7 @@ function emitCustomList(out: Python, list: CustomList, ruleId: string): void {
     for (const check of customChecks(list.statements)) out.line(check);
   });
 
+  out.line("@_view_aware(1)");
   out.block("def " + list.binding + "(value, view, depth, budget)", () => {
     out.line("_locals = []");
     for (const variable of list.variables) {
@@ -407,7 +456,7 @@ function emitCustomList(out: Python, list: CustomList, ruleId: string): void {
       out.line("emitted = 0");
       emitStatements(out, list.statements, ruleId);
     });
-    out.line("nodes = _Nodes(items())");
+    out.line("nodes = _Nodes(_view_generator(items(), view))");
     out.line("return count, nodes, lambda i: nodes.get(i)[0]");
   });
   out.line();
@@ -556,8 +605,10 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
     }
     out.line();
   }
+  emitSmartPointer(out, rule, index);
   for (const [id, node] of syntheticNodes.entries()) {
     if (node.displays.length) {
+      out.line("@_view_aware(1)");
       out.block(`def _synthetic_${index}_${id}_summary(value, view=_DEFAULT_VIEW, depth=0)`, () => {
         emitDisplays(out, node.displays);
         if (node.displays.every(canSkip)) out.line("return None");
@@ -565,6 +616,7 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
       out.line();
     }
     if (node.expansion) {
+      out.line("@_view_aware_generator(3)");
       out.block(`def _synthetic_${index}_${id}_children(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
         if (!node.expansion?.length) out.line("yield from ()");
         else node.expansion.forEach((item, ordinal) => expansion(out, item, ordinal, ctx));
@@ -573,10 +625,12 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
     }
   }
   if (validate) {
+    out.line("@_view_aware(1)");
     out.block("def _validate_" + index + "(value, view, text)", () => {
       const checks = reachableDisplays(rule.displays).flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
       const stringChecks = reachableDisplays(rule.stringViews).flatMap((entry) => requiredChecks(entry, displayChecks(entry.parts)));
       const childChecks = rule.expansion?.flatMap((item) => requiredChecks(item, expansionChecks(item))) ?? [];
+      const smartChecks = rule.smartPointers.flatMap((item) => requiredChecks(item, smartPointerChecks(item)));
       if (stringChecks.length) out.block("if text", () => {
         for (const check of stringChecks) out.line(check);
       });
@@ -587,23 +641,50 @@ function emitRule(out: Python, rule: Rule, index: number, validate: boolean): vo
       } else {
         for (const check of checks) out.line(check);
       }
-      for (const check of childChecks) out.line(check);
-      if (!checks.length && !stringChecks.length && !childChecks.length) out.line("pass");
+      for (const check of [...childChecks, ...smartChecks]) out.line(check);
+      if (!checks.length && !stringChecks.length && !childChecks.length && !smartChecks.length) out.line("pass");
     });
     out.line();
   }
-  if (rule.displays.length || rule.stringViews.length) {
+  if (rule.displays.length || rule.stringViews.length || rule.smartPointers.length) {
+    out.line("@_view_aware(1)");
     out.block("def _summary_" + index + "(value, view=_DEFAULT_VIEW, depth=0, text=False)", () => {
       if (rule.stringViews.length) out.block("if text", () => emitDisplays(out, rule.stringViews));
+      if (rule.smartPointers.length && rule.stringViews.every(canSkip)) {
+        out.block("if text", () => {
+          out.line("_entry = _smart_pointer_" + index + "(value, view)");
+          out.block("if _entry is not None", () => {
+            out.line("_rendered = _smart_pointer_string_view(value, _entry, view, depth)");
+            out.block("if _rendered is not None", () => out.line("return _rendered"));
+          });
+        });
+      }
       emitDisplays(out, rule.displays);
-      if (rule.displays.every(canSkip)) out.line("return None");
+      if (rule.displays.every(canSkip)) {
+        if (rule.smartPointers.length) {
+          out.line("_entry = _smart_pointer_" + index + "(value, view)");
+          out.block("if _entry is not None", () => out.line("return _smart_pointer_display(value, _entry, view, depth)"));
+        }
+        out.line("return None");
+      }
     });
     out.line();
   }
-  if (rule.expansion) {
+  if (rule.expansion !== undefined) {
+    out.line("@_view_aware_generator(3)");
     out.block(`def _children_${index}(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
       if (!rule.expansion?.length) out.line("yield from ()");
       else rule.expansion.forEach((item, ordinal) => expansion(out, item, ordinal, ctx));
+    });
+    out.line();
+  } else if (hasDefaultSmartPointerExpansion(rule)) {
+    out.line("@_view_aware_generator(3)");
+    out.block(`def _children_${index}(value, depth, budget, view=_DEFAULT_VIEW)`, () => {
+      out.line("_entry = _smart_pointer_" + index + "(value, view)");
+      out.block("if _entry is not None and _entry[2]", () => {
+        out.line("yield from _smart_pointer_expand(value, _entry, depth, budget, view)");
+      });
+      out.block("else", () => out.line("yield _raw_expand(value)"));
     });
     out.line();
   }
@@ -667,14 +748,16 @@ export function emit(
     rules.forEach((rule, index) => {
       const validate = validations.has(rule.id);
       emitRule(out, rule, index, validate);
-      const summary = rule.displays.length || (options.stringView && rule.stringViews.length) ? "_summary_" + index : "None";
-      const children = rule.expansion ? "_children_" + index : "None";
+      const summary = rule.displays.length || (options.stringView && rule.stringViews.length) || rule.smartPointers.length
+        ? "_summary_" + index : "None";
+      const children = rule.expansion !== undefined || hasDefaultSmartPointerExpansion(rule) ? "_children_" + index : "None";
       const validation = validate ? "_validate_" + index : "None";
       const visible = viewCondition(rule);
       const filter = visible ? "lambda view: " + visible : "None";
       const hasSyntheticSummary = allExpansions(rule.expansion).some((item) => item.kind === "synthetic" && item.displays.length > 0);
+      const smartPointer = rule.smartPointers.length ? "_smart_pointer_" + index : "None";
       out.line("_rule_" + index + " = (" + [
-        literal(rule.id), summary, children, validation, filter, hasSyntheticSummary ? "True" : "False",
+        literal(rule.id), summary, children, validation, filter, hasSyntheticSummary ? "True" : "False", smartPointer,
       ].join(", ") + ")");
       out.line();
     });
