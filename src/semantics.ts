@@ -67,6 +67,7 @@ function isScalar(expr: Expression): boolean {
 
 function partMayUseNestedSummary(part: DisplayPart, scalar: ReadonlySet<string>): boolean {
   if (typeof part === "string") return false;
+  if (part.heapArray) return false;
   if (part.format && part.format !== "na" && part.format !== "nd") return false;
   const nested = part.view !== undefined || part.format === "na" || part.format === "nd" ||
     Boolean(part.noAddress) || Boolean(part.noDerived);
@@ -375,9 +376,11 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
   };
   const addItem = (
     value: Expression, format: Format | undefined, view: string | undefined,
-    noAddress: boolean | undefined, noDerived: boolean | undefined, scope: ViewFilter,
+    noAddress: boolean | undefined, noDerived: boolean | undefined,
+    heapArray: boolean | undefined, scope: ViewFilter,
     conditions: readonly Expression[],
   ): void => {
+    if (heapArray) return;
     const nested = view !== undefined || format === "na" || format === "nd" ||
       Boolean(noAddress) || Boolean(noDerived);
     if (!nested || (format !== undefined && format !== "na" && format !== "nd")) return;
@@ -403,7 +406,8 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
       const conditions = withCondition(inherited, statement);
       if (statement.kind === "yield") {
         if (statement.name) addDisplay({ parts: statement.name }, scope, conditions);
-        addItem(statement.value, statement.format, statement.view, statement.noAddress, statement.noDerived, scope, conditions);
+        addItem(statement.value, statement.format, statement.view, statement.noAddress, statement.noDerived,
+          statement.heapArray, scope, conditions);
       } else if (statement.kind === "loop") {
         visitStatements(statement.statements, scope, conditions);
       }
@@ -412,7 +416,7 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
   const visit = (items: readonly Expansion[] | undefined, owner: ViewFilter, inherited: readonly Expression[]): void => {
     for (const item of items ?? []) {
       const conditions = withCondition(inherited, item);
-      if (item.kind === "expanded" && !item.raw) {
+      if (item.kind === "expanded" && !item.raw && !item.heapArray) {
         const target = summaryTarget(item.value, rule, declared);
         if (target?.noRule) continue;
         facts.push({
@@ -428,18 +432,18 @@ function dependencyFacts(rule: Rule, declared: readonly TypePattern[]): Dependen
         visit(item.expansion, scope, conditions);
       } else if (item.kind === "item") {
         addItem(item.value, item.format, item.view, item.noAddress, item.noDerived,
-          intersectFilters(owner, item), conditions);
+          item.heapArray, intersectFilters(owner, item), conditions);
       } else if (item.kind === "array" || item.kind === "index") {
         const scope = intersectFilters(owner, item);
         for (const entry of item.values) {
           addItem(entry.value.expression, entry.value.format, entry.value.view,
-            entry.value.noAddress, entry.value.noDerived,
+            entry.value.noAddress, entry.value.noDerived, entry.value.heapArray,
             intersectFilters(scope, entry), withCondition(conditions, entry));
         }
       } else if (item.kind === "list" || item.kind === "tree") {
         const scope = intersectFilters(owner, item);
         addItem(item.value.expression, item.value.format, item.value.view,
-          item.value.noAddress, item.value.noDerived, scope, conditions);
+          item.value.noAddress, item.value.noDerived, item.value.heapArray, scope, conditions);
         if (item.name) addDisplay({ parts: item.name }, scope, conditions);
       } else if (item.kind === "custom") {
         visitStatements(item.statements, intersectFilters(owner, item), conditions);
@@ -514,6 +518,11 @@ export function analyzeSelection(
       code, severity: "error", target, source: rule.source, line: rule.line, ruleId: rule.id, message,
     });
   }
+  function warn(rule: Rule, code: string, message: string): void {
+    diagnostics.push({
+      code, severity: "warning", target, source: rule.source, line: rule.line, ruleId: rule.id, message,
+    });
+  }
   const candidates = rules.map((rule) => ({ rule, patterns: patterns(rule) }));
   for (const [index, first] of candidates.entries()) {
     for (const second of candidates.slice(index + 1)) {
@@ -554,36 +563,33 @@ export function analyzeSelection(
       reject(rule, "NV_EXPRESSION_LIMIT", "Generated expression exceeds Python's 200-level nesting limit", "Python expression nesting");
     }
   }
-  const excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
+  let excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
   if (excluded.length) {
-    // The target type of a nested visualization may only be known at runtime.
-    const declared = rules.flatMap(patterns);
-    const facts = new Map(rules.map((rule) => [rule, dependencyFacts(rule, declared)] as const));
     let changed = true;
     while (changed) {
       changed = false;
-      for (const rule of rules) {
-        if (unsupported.get(rule.id)?.size) continue;
-        const dependency = nestedDependency(facts.get(rule) ?? [], excluded);
-        if (dependency) {
-          const ids = dependency.rules.map((entry) => entry.id).join(", ");
-          const detail = dependency.fact.feature + " " + JSON.stringify(dependency.fact.expression);
-          reject(rule, "NV_DEPENDENCY",
-            `Nested visualization may require an excluded type rule: ${ids} (${detail})`,
-            dependency.fact.feature);
-          excluded.push(rule);
-          changed = true;
-        }
-      }
       const current = rules.filter((rule) => unsupported.get(rule.id)?.size);
       for (const rule of current) {
         for (const dependent of dependents.get(rule.id) ?? []) {
           if (unsupported.get(dependent.id)?.size) continue;
           reject(dependent, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
-          excluded.push(dependent);
           changed = true;
         }
       }
+    }
+    excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
+    // Nested visualizations fall back to raw fields when their type has no
+    // emitted rule. Keep those rules, but retain an explicit warning.
+    const declared = rules.flatMap(patterns);
+    const facts = new Map(rules.map((rule) => [rule, dependencyFacts(rule, declared)] as const));
+    for (const rule of rules) {
+      if (unsupported.get(rule.id)?.size) continue;
+      const dependency = nestedDependency(facts.get(rule) ?? [], excluded);
+      if (!dependency) continue;
+      const ids = dependency.rules.map((entry) => entry.id).join(", ");
+      const detail = dependency.fact.feature + " " + JSON.stringify(dependency.fact.expression);
+      warn(rule, "NV_DEPENDENCY",
+        `Nested visualization may fall back to raw display for an excluded type rule: ${ids} (${detail})`);
     }
   }
   return { diagnostics, unsupported, validations };

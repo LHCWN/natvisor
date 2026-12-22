@@ -294,7 +294,7 @@ function parseIntrinsicDeclarations(
       const body = context.attempt(record.element, () => {
         const parsed = parseExpression(record.expression ?? "", false, resolve, undefined, parameters);
         if (parsed.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
-        if (parsed.format || parsed.length || parsed.noAddress || parsed.noDerived) {
+        if (parsed.format || parsed.length || parsed.noAddress || parsed.noDerived || parsed.heapArray) {
           throw new InputError("NV_FORMAT", "Unsupported format in intrinsic expression");
         }
         validateLocalAddresses(parsed.expression);
@@ -406,6 +406,7 @@ function parseRule(
   ): Expression {
     const result = parseExpression(text, allowIndex, resolver ?? undefined, locals, undefined, condition);
     if (result.view) throw new InputError("NV_VIEW", "A named view requires DisplayString or ExpandedItem");
+    if (result.heapArray) throw new InputError("NV_FORMAT", "Format hv is unsupported in this expression");
     if (result.format) throw new InputError("NV_FORMAT", `Format ${result.format} is unsupported in this expression`);
     validateLocalAddresses(result.expression);
     return result.expression;
@@ -555,7 +556,7 @@ function parseRule(
         ...(parsed.length ? { length: parsed.length } : {}),
         ...(parsed.view ? { view: parsed.view } : {}),
         ...(parsed.noAddress ? { noAddress: true } : {}), ...(parsed.noDerived ? { noDerived: true } : {}),
-        ...guard(at),
+        ...(parsed.heapArray ? { heapArray: true } : {}), ...guard(at),
       } : undefined;
     }
     if (at.tag === "ExpandedItem") {
@@ -567,7 +568,8 @@ function parseRule(
       });
       return parsed ? {
         kind: "expanded", value: parsed.expression, raw: parsed.format === "nd",
-        ...(parsed.view ? { view: parsed.view } : {}), ...guard(at),
+        ...(parsed.view ? { view: parsed.view } : {}),
+        ...(parsed.heapArray ? { heapArray: true } : {}), ...guard(at),
       } : undefined;
     }
     if (at.tag === "CustomListItems") {
@@ -678,8 +680,8 @@ function parseRule(
       const defaultExpansion = element.attributes.has("DefaultExpansion") ? boolean(element, "DefaultExpansion") : true;
       const parsed = parseExpression(element.text, false, resolveIntrinsic);
       const format = parsed.format && parsed.format !== "na" && parsed.format !== "nd" ? parsed.format : undefined;
-      if (format && !smartPointerFormats.has(format)) {
-        throw new InputError("NV_FORMAT", `Format ${parsed.format} is unsupported in this expression`);
+      if (parsed.heapArray || (format && !smartPointerFormats.has(format))) {
+        throw new InputError("NV_FORMAT", `Format ${parsed.format ?? "hv"} is unsupported in this expression`);
       }
       validateLocalAddresses(parsed.expression);
       if (parsed.length) validateLocalAddresses(parsed.length);
@@ -705,7 +707,9 @@ function parseRule(
       const part = parseExpression(view.text, false, resolveIntrinsic);
       const format = part.format === undefined || part.format === "na" || part.format === "nd"
         ? "s8b" : stringFormats.get(part.format);
-      if (!format || part.view) throw new InputError("NV_FORMAT", "StringView requires a supported character string format");
+      if (part.heapArray || !format || part.view) {
+        throw new InputError("NV_FORMAT", "StringView requires a supported character string format");
+      }
       return { ...part, format };
     });
     if (parsed) stringViews.push({ parts: [parsed], ...guard(view) });

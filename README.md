@@ -59,7 +59,7 @@ Keep the `.py` extension and use a valid Python module name for the LLDB file. T
 - `generateGdb(parsed, options?)` and `generateLldb(parsed, options?)` return `{ status, code, diagnostics, coverage }`.
 - `transpile(sources, target, options?)` combines parsing and generation for one target.
 
-`mode: "strict"` is the default. A successful result has status `success`. A failed result has status `failure` and `code: null`. With `mode: "partial"`, the generator excludes unsupported rules and affected dependencies, reports the reasons, and returns `partial` when it can still emit usable rules. Malformed XML, invalid options, and unsafe type selection can block generation. An empty source list or an empty valid `AutoVisualizer` produces a script with no rules.
+`mode: "strict"` is the default. A successful result has status `success`. A failed result has status `failure` and `code: null`. With `mode: "partial"`, the generator excludes unsupported rules and blocking selection dependencies, reports the reasons, and returns `partial` when it can still emit usable rules. Rules with potential nested visualization dependencies remain emitted with `NV_DEPENDENCY` warnings and use bounded raw fallback for types without rules. Malformed XML, invalid options, and unsafe type selection can block generation. An empty source list or an empty valid `AutoVisualizer` produces a script with no rules.
 
 | Option | Default | Range or purpose |
 | --- | --- | --- |

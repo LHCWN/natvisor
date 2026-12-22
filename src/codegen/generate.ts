@@ -139,7 +139,8 @@ function displayChecks(parts: readonly DisplayPart[], layout = rootLayout): stri
   return parts.flatMap((part) => {
     if (typeof part === "string") return [];
     const type = typeQuery(part.expression, layout);
-    const check = part.format && part.format !== "na" ? `_display_type(${type}, ${literal(part.format)})` : type;
+    const check = part.heapArray ? `_pointer_layout(${type})`
+      : part.format && part.format !== "na" ? `_display_type(${type}, ${literal(part.format)})` : type;
     return [check, ...(part.length ? ["_int_type(" + typeQuery(part.length, layout) + ")"] : [])];
   });
 }
@@ -151,6 +152,9 @@ function renderParts(parts: readonly DisplayPart[], valueExpr = "value"): string
     const value = render(part.expression);
     const view = part.view ? literal(part.view) : "view";
     const noAddress = part.format === "na" || Boolean(part.noAddress);
+    if (part.heapArray) {
+      return "_format(" + ["value", value, '"hv"', "None", view, "depth"].join(", ") + ")";
+    }
     if (part.view || part.format === "na" || part.format === "nd" || part.noAddress || part.noDerived) {
       if (part.format && part.format !== "na" && part.format !== "nd") {
         const length = part.length ? "_integer(" + render(part.length) + ")" : "None";
@@ -170,7 +174,7 @@ function candidateExpression(value: Expression | FormattedExpression): Expressio
 
 function candidateChecks(candidate: Candidate<Expression | FormattedExpression>, kind?: "size" | "pointer"): string[] {
   const type = typeQuery(candidateExpression(candidate.value));
-  return [kind === "size" ? "_int_type(" + type + ")" : kind === "pointer" ? "_pointer_layout(" + type + ")" : type];
+  return [kind === "size" ? "_int_type(" + type + ")" : kind === "pointer" ? "_index_type(" + type + ")" : type];
 }
 
 function viewCondition(filter: ViewFilter): string | undefined {
@@ -188,25 +192,26 @@ function requiredChecks(item: Guard, valueChecks: readonly string[]): string[] {
   return visible ? checks.map((check) => "(" + check + " if " + visible + " else None)") : checks;
 }
 
-function valueChecks(expr: Expression, format?: Format, layout = rootLayout): string[] {
+function valueChecks(expr: Expression, format?: Format, layout = rootLayout, heapArray = false): string[] {
   const type = typeQuery(expr, layout);
+  if (heapArray) return [`_pointer_layout(${type})`];
   return [format ? `_item_format_type(${type}, ${literal(format)})` : type];
 }
 
 function formattedItemValue(
   raw: string, format: Format | undefined, length: Expression | undefined, view: string | undefined,
-  noAddress: boolean | undefined, noDerived: boolean | undefined, name: string, ruleId: string,
-  valueExpr = "value",
+  noAddress: boolean | undefined, noDerived: boolean | undefined, heapArray: boolean | undefined,
+  name: string, ruleId: string, valueExpr = "value",
 ): string {
   const scalarFormat = format !== undefined && ["d", "g", "e", "f", "en"].includes(format) &&
-    !length && !view && !noAddress && !noDerived;
+    !length && !view && !noAddress && !noDerived && !heapArray;
   if (scalarFormat) return `_format_child(value, ${raw}, ${literal(format)})`;
-  if (format || length || view || noAddress || noDerived) {
+  if (format || length || view || noAddress || noDerived || heapArray) {
     const lengthCode = length
       ? "_integer(" + (valueExpr === "value" ? expression(length) : lower(length, valueExpr, "value")) + ")"
       : "None";
     const selected = view ? literal(view) : "None";
-    const modifier = noAddress && noDerived ? "nand" : noAddress ? "na" : noDerived ? "nd" : "";
+    const modifier = heapArray ? "hv" : noAddress && noDerived ? "nand" : noAddress ? "na" : noDerived ? "nd" : "";
     const specification = format ?? modifier;
     return "_formatted_item(" + [
       "value", raw, literal(specification), lengthCode, selected,
@@ -278,11 +283,11 @@ function expansionChecks(item: Expansion): string[] {
       return syntheticChecks(item);
     case "item":
       return [
-        ...valueChecks(item.value, item.format),
+        ...valueChecks(item.value, item.format, rootLayout, item.heapArray),
         ...(item.length ? ["_int_type(" + typeQuery(item.length) + ")"] : []),
       ];
     case "expanded":
-      return [typeQuery(item.value)];
+      return [item.heapArray ? `_pointer_layout(${typeQuery(item.value)})` : typeQuery(item.value)];
     case "array":
     case "index":
       return [
@@ -290,7 +295,7 @@ function expansionChecks(item: Expansion): string[] {
         ...item.values.flatMap((entry) => item.kind === "array"
           ? requiredChecks(entry, candidateChecks(entry, "pointer"))
           : requiredChecks(entry, [
-            ...valueChecks(entry.value.expression, entry.value.format),
+            ...valueChecks(entry.value.expression, entry.value.format, rootLayout, entry.value.heapArray),
             ...(entry.value.length ? ["_int_type(" + typeQuery(entry.value.length) + ")"] : []),
           ])),
       ];
@@ -300,7 +305,7 @@ function expansionChecks(item: Expansion): string[] {
       return [
         ...(item.size ? ["_int_type(" + typeQuery(item.size) + ")"] : []),
         "_pointer_layout(" + typeQuery(item.next, layout) + ")",
-        ...valueChecks(item.value.expression, item.value.format, layout),
+        ...valueChecks(item.value.expression, item.value.format, layout, item.value.heapArray),
         ...(item.value.length ? ["_int_type(" + typeQuery(item.value.length, layout) + ")"] : []),
         ...(item.name ? displayChecks(item.name, layout) : []),
         ...(item.right ? ["_pointer_layout(" + typeQuery(item.right, layout) + ")"] : []),
@@ -350,13 +355,13 @@ function indexCandidates(out: Python, name: string, list: readonly Candidate<For
     for (const entry of list) {
       const parsed = entry.value;
       guarded(out, entry, () => [
-        ...valueChecks(parsed.expression, parsed.format),
+        ...valueChecks(parsed.expression, parsed.format, rootLayout, parsed.heapArray),
         ...(parsed.length ? ["_int_type(" + typeQuery(parsed.length) + ")"] : []),
       ], () => {
         const raw = expression(parsed.expression);
         const child = formattedItemValue(
           raw, parsed.format, parsed.length, parsed.view, parsed.noAddress, parsed.noDerived,
-          '"[" + str(i) + "]"', ruleId,
+          parsed.heapArray, '"[" + str(i) + "]"', ruleId,
         );
         out.line("return " + child);
       });
@@ -371,7 +376,7 @@ function statementChecks(statement: CustomStatement): string[] {
       return ["_assignment_type(_local_layout(_locals[" + statement.slot + "]), " + typeQuery(statement.value) + ")"];
     case "yield":
       return [
-        ...valueChecks(statement.value, statement.format),
+        ...valueChecks(statement.value, statement.format, rootLayout, statement.heapArray),
         ...(statement.length ? ["_int_type(" + typeQuery(statement.length) + ")"] : []),
         ...displayChecks(statement.name ?? []),
       ];
@@ -426,7 +431,7 @@ function emitStatements(out: Python, statements: readonly CustomStatement[], rul
           const label = statement.name ? renderParts(statement.name) : '"[" + str(emitted) + "]"';
           const child = formattedItemValue(
             expression(statement.value), statement.format, statement.length, statement.view,
-            statement.noAddress, statement.noDerived, label, ruleId,
+            statement.noAddress, statement.noDerived, statement.heapArray, label, ruleId,
           );
           out.line("yield " + label + ", " + child);
           out.line("emitted += 1");
@@ -498,13 +503,17 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
         const raw = expression(item.value);
         const child = formattedItemValue(
           raw, item.format, item.length, item.view, item.noAddress, item.noDerived,
-          literal(item.name), ctx.ruleId,
+          item.heapArray, literal(item.name), ctx.ruleId,
         );
         out.line(`yield (1, lambda i: (${literal(item.name)}, ${child}), lambda i: ${literal(item.name)})`);
         break;
       }
       case "expanded":
-        out.line(`yield from _expanded(${expression(item.value)}, depth, budget, ${item.raw ? "True" : "False"}, ${item.view ? literal(item.view) : "view"})`);
+        if (item.heapArray) {
+          out.line(`yield from _heap_array_expand(${expression(item.value)})`);
+        } else {
+          out.line(`yield from _expanded(${expression(item.value)}, depth, budget, ${item.raw ? "True" : "False"}, ${item.view ? literal(item.view) : "view"})`);
+        }
         break;
       case "array":
       case "index": {
@@ -528,7 +537,7 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
             } else {
               out.line(`pointer = ${read}()`);
               out.block("if pointer is not None", () => {
-                out.block('if _kind(pointer) != "pointer"', () => out.line('raise _RenderError("ValuePointer requires a pointer")'));
+                out.line("_index_type(_type(pointer))");
                 out.line("yield _indexed(count, lambda i, p=pointer: _index(p, i))");
               });
             }
@@ -542,7 +551,7 @@ function expansion(out: Python, item: Expansion, index: number, ctx: SyntheticCo
         const raw = lower(item.value.expression, "node", "value");
         const read = `lambda node, label: ${formattedItemValue(
           raw, item.value.format, item.value.length, item.value.view, item.value.noAddress, item.value.noDerived,
-          "label", ctx.ruleId, "node",
+          item.value.heapArray, "label", ctx.ruleId, "node",
         )}`;
         const label = item.name ? `lambda node: ${renderParts(item.name, "node")}` : undefined;
         out.line(`count = ${item.size ? `_count(${expression(item.size)})` : "_MAX_CHILDREN"}`);

@@ -33,6 +33,10 @@
       </ArrayItems>
     </Expand>
   </Type>
+  <Type Name="ArrayPointerProbe">
+    <DisplayString>array size={count}</DisplayString>
+    <Expand><ArrayItems><Size>count</Size><ValuePointer>values</ValuePointer></ArrayItems></Expand>
+  </Type>
   <Type Name="IndexList">
     <DisplayString>reverse {size}</DisplayString>
     <Expand><IndexListItems><Size>size</Size><ValueNode>values[size - $i - 1],d</ValueNode></IndexListItems></Expand>
@@ -132,6 +136,13 @@
   <Type Name="Empty"><DisplayString>empty expansion</DisplayString><Expand/></Type>
   <Type Name="Wrapper"><DisplayString>wrapper {item}</DisplayString><Expand><ExpandedItem>item</ExpandedItem></Expand></Type>
   <Type Name="RawWrapper"><DisplayString>raw wrapper</DisplayString><Expand><ExpandedItem>item,nd</ExpandedItem></Expand></Type>
+  <Type Name="RawFallback"><DisplayString>fallback {child}</DisplayString></Type>
+  <Type Name="ReferenceProbe"><DisplayString>{ref}</DisplayString></Type>
+  <Type Name="HeapArrayProbe"><DisplayString>{ptr,hv}</DisplayString></Type>
+  <Type Name="HeapArrayChildren">
+    <DisplayString>heap children</DisplayString>
+    <Expand><Item Name="item">ptr,hv</Item><ExpandedItem>ptr,hv</ExpandedItem></Expand>
+  </Type>
   <Type Name="Recursive"><DisplayString>recursive</DisplayString><Expand><ExpandedItem>nested</ExpandedItem></Expand></Type>
   <Type Name="Missing"><DisplayString>{unknown}</DisplayString><Expand><Item Name="known">known</Item></Expand></Type>
   <Type Name="Text"><DisplayString>text={utf8,s8b}; wide={utf16,sub}</DisplayString><Expand/></Type>

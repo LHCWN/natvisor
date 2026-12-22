@@ -61,6 +61,10 @@ def _is_array_type(tp):
     return False if tp is _UNKNOWN_TYPE else tp.code == gdb.TYPE_CODE_ARRAY
 
 
+def _is_record_type(tp):
+    return False if tp is _UNKNOWN_TYPE else tp.code in (gdb.TYPE_CODE_STRUCT, gdb.TYPE_CODE_UNION)
+
+
 def _array_address(value):
     if _type(value).code != gdb.TYPE_CODE_ARRAY:
         return None

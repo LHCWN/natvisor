@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,5 +20,12 @@ export function loadCorpus(project) {
   }
   const unchanged = spawnSync("git", ["-C", directory, "diff", "--quiet", "HEAD", "--", project.natvis]);
   if (unchanged.status !== 0) throw Error("The Natvis input differs from the pinned checkout: " + path);
-  return { directory, path, source: readFileSync(path) };
+  const source = readFileSync(path);
+  if (project.sha256 !== undefined) {
+    const digest = createHash("sha256").update(source).digest("hex");
+    if (digest !== project.sha256) {
+      throw Error(`The Natvis input digest ${digest} does not match ${project.sha256}: ${path}`);
+    }
+  }
+  return { directory, path, source };
 }

@@ -35,6 +35,8 @@ Vector empty_vector{0, nullptr, false, {}}, vector{4, numbers, false, {}},
        one_vector{1, numbers, false, {}}, internal{2, nullptr, true, {8, 9, 10}},
        huge{100000, big_values, false, {}}, bad_size{-1, nullptr, false, {}},
        null_vector{1, nullptr, false, {}}, bad_address{1, reinterpret_cast<int *>(1), false, {}};
+struct ArrayPointerProbe { int count; int values[3]; };
+ArrayPointerProbe array_pointer_probe{3, {31, 32, 33}};
 struct IndexList { int size; int values[4]; };
 IndexList reverse_list{4, {1, 2, 3, 4}}, empty_index{0, {}}, one_index{1, {17, 0, 0, 0}};
 struct Pointers { Basic *p; int *begin; int *end; };
@@ -81,6 +83,16 @@ struct Wrapper { Basic item; };
 Wrapper expanded{{21}};
 struct RawWrapper { Private item; };
 RawWrapper raw_expanded{Private{12}};
+struct RawChild { int x; };
+struct RawFallback { RawChild child; };
+RawFallback raw_fallback{{77}};
+int reference_target = 77;
+struct ReferenceProbe { int &ref; };
+ReferenceProbe reference_probe{reference_target};
+struct HeapArrayProbe { int *ptr; };
+HeapArrayProbe heap_array_probe{numbers};
+struct HeapArrayChildren { int *ptr; };
+HeapArrayChildren heap_array_children{numbers};
 struct Recursive { int value; Recursive *nested; };
 Recursive recursive{1, &recursive};
 struct Missing { int known; };

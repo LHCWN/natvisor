@@ -98,6 +98,7 @@ export interface FormattedExpression {
   readonly view?: string;
   readonly noAddress?: boolean;
   readonly noDerived?: boolean;
+  readonly heapArray?: boolean;
 }
 
 export type DisplayPart = string | FormattedExpression;
@@ -114,7 +115,7 @@ export type CustomStatement =
   | ({
       readonly kind: "yield"; readonly name?: readonly DisplayPart[]; readonly value: Expression;
       readonly format?: Format; readonly length?: Expression; readonly view?: string;
-      readonly noAddress?: boolean; readonly noDerived?: boolean;
+      readonly noAddress?: boolean; readonly noDerived?: boolean; readonly heapArray?: boolean;
     } & Guard)
   | ({ readonly kind: "break" } & Guard)
   | ({ readonly kind: "loop"; readonly statements: readonly CustomStatement[] } & Guard)
@@ -144,9 +145,12 @@ export type Expansion =
   | ({
       readonly kind: "item"; readonly name: string; readonly value: Expression;
       readonly format?: Format; readonly length?: Expression; readonly view?: string;
-      readonly noAddress?: boolean; readonly noDerived?: boolean;
+      readonly noAddress?: boolean; readonly noDerived?: boolean; readonly heapArray?: boolean;
     } & Guard)
-  | ({ readonly kind: "expanded"; readonly value: Expression; readonly raw: boolean; readonly view?: string } & Guard)
+  | ({
+      readonly kind: "expanded"; readonly value: Expression; readonly raw: boolean;
+      readonly view?: string; readonly heapArray?: boolean;
+    } & Guard)
   | ({
       readonly kind: "array" | "index";
       readonly sizes: readonly Candidate<Expression>[];

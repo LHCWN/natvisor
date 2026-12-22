@@ -16,6 +16,46 @@ def _raw_expand(value):
     return _raw_segment(value)
 
 
+def _raw_summary(value, view, depth):
+    if depth >= _MAX_DEPTH:
+        raise _RenderError("nested summary depth exceeded")
+    kind = _kind(value)
+    if kind in ("int", "bool", "float"):
+        return _format(None, value, "", view=view, depth=depth)
+    if kind == "pointer":
+        address = _address(value)
+        return "0x0" if not address else format(address, "#x")
+    tp = _type(value)
+    array = _is_array_type(tp)
+    if not array and not _is_record_type(tp):
+        raise _RenderError("no summary for nested visualization in view " + (view or "<default>"))
+    count, read, names = _raw_segment(value)
+    parts = []
+    size = 2
+    limit = min(count, _MAX_CHILDREN)
+    for index in range(limit):
+        label, child = read(index)
+        rendered = _format(None, child, "", view=view, depth=depth + 1)
+        if array:
+            part = rendered
+        else:
+            part = str(label) + "=" + rendered
+        size += len(part.encode("utf-8")) + 2
+        if size > _MAX_STRING_BYTES:
+            parts.append("…")
+            break
+        parts.append(part)
+    if len(parts) < count and (not parts or parts[-1] != "…"):
+        parts.append("…")
+    if array:
+        return "[" + ", ".join(parts) + "]"
+    return "{" + ", ".join(parts) + "}"
+
+
+def _heap_array_expand(value):
+    _heap_array(value)
+
+
 def _expanded(value, depth, budget, raw, view):
     if _kind(value) == "pointer":
         value = _deref(value)

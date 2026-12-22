@@ -26,6 +26,55 @@ jobs:
           name: package-${{ runner.os }}
           path: artifacts/*.tgz
 
+  stl-corpus:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.12.0"
+          cache: npm
+      - run: npm ci
+      - name: Fetch pinned Microsoft STL Natvis
+        run: bash scripts/fetch-corpus.sh microsoft-stl
+      - name: Verify pinned Microsoft STL translation coverage
+        run: npm run test:corpus -- microsoft-stl
+
+  msvc-pdb:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.12.0"
+          cache: npm
+      - uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: CLANG64
+          update: true
+          pacboy: lldb:p python:p cmake:p ninja:p
+      - run: npm ci
+      - name: Fetch pinned Microsoft STL Natvis
+        shell: pwsh
+        run: ./scripts/fetch-corpus.ps1 -Project microsoft-stl
+      - name: Build and verify MSVC x64 PDB fixture
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: ./scripts/test-msvc-windows.ps1 -MsysRoot $env:MSYS_ROOT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debugger-msvc
+          path: |
+            artifacts/windows/MSVC/*.log
+            artifacts/windows/MSVC/**/*.log
+            artifacts/windows/MSVC/**/*.json
+            artifacts/windows/MSVC/**/*.py
+            artifacts/windows/MSVC/**/*.pdb
+
   windows-debuggers:
     runs-on: windows-2022
     timeout-minutes: 30

@@ -47,16 +47,18 @@ interface FormatToken {
   readonly format?: Format;
   readonly noAddress: boolean;
   readonly noDerived: boolean;
+  readonly heapArray: boolean;
 }
 
 function decodeFormatToken(token: string): FormatToken | undefined {
   const direct = formatAliases[token] ?? token;
   if (formats.has(direct)) {
-    return { format: direct as Format, noAddress: false, noDerived: false };
+    return { format: direct as Format, noAddress: false, noDerived: false, heapArray: false };
   }
   let rest = token;
   let noAddress = false;
   let noDerived = false;
+  let heapArray = false;
   while (rest) {
     if (rest.startsWith("na")) {
       noAddress = true;
@@ -64,14 +66,17 @@ function decodeFormatToken(token: string): FormatToken | undefined {
     } else if (rest.startsWith("nd")) {
       noDerived = true;
       rest = rest.slice(2);
+    } else if (rest.startsWith("hv")) {
+      heapArray = true;
+      rest = rest.slice(2);
     } else {
       break;
     }
   }
-  if (!rest) return { noAddress, noDerived };
+  if (!rest) return { noAddress, noDerived, heapArray };
   const base = formatAliases[rest] ?? rest;
-  if (!formats.has(base) || base === "na" || base === "nd") return undefined;
-  return { format: base as Format, noAddress, noDerived };
+  if (heapArray || !formats.has(base) || base === "na" || base === "nd") return undefined;
+  return { format: base as Format, noAddress, noDerived, heapArray };
 }
 export const viewName = /^[A-Za-z_][A-Za-z_0-9-]*$/u;
 const typeIdentifier = /^(?:[A-Za-z_]\w*|\$T[1-9]\d*)$/u;
@@ -541,14 +546,17 @@ export function parseExpression(
         : explicit ?? (length ? "array" : undefined);
     const noAddress = Boolean(decoded?.noAddress) || (Boolean(length) && explicit === "na");
     const noDerived = Boolean(decoded?.noDerived) || (Boolean(length) && explicit === "nd");
+    const heapArray = Boolean(decoded?.heapArray);
     if (peek() !== undefined || (separatesFormat && !next) || (next !== undefined && !decoded) ||
-        (!format && !view && !noAddress && !noDerived) ||
+        (!format && !view && !noAddress && !noDerived && !heapArray) ||
+        (heapArray && (format || length || view || noAddress || noDerived)) ||
         (length && (view || (format !== "array" && !stringFormats.includes(format ?? ""))))) {
       throw new InputError("NV_FORMAT", "Unsupported format in " + JSON.stringify(text));
     }
     return {
       expression, ...(format ? { format } : {}), ...(length ? { length } : {}),
-      ...(view ? { view } : {}), ...(noAddress ? { noAddress: true } : {}), ...(noDerived ? { noDerived: true } : {}),
+      ...(view ? { view } : {}), ...(noAddress ? { noAddress: true } : {}),
+      ...(noDerived ? { noDerived: true } : {}), ...(heapArray ? { heapArray: true } : {}),
     };
   }
   if (peek() !== undefined) return fail(`Unexpected '${peek()}'`);

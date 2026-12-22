@@ -38,5 +38,11 @@ for (const project of projects) {
       verifyGlmCoverage(result.coverage);
       console.log(`glm ${target} PASS full coverage`);
     }
+    if (project.expectedRuleCount !== undefined) {
+      assert.equal(result.coverage.rules.length, project.expectedRuleCount, `${project.id} ${target} rule count`);
+    }
+    if (project.minimumAccepted !== undefined) {
+      assert.ok(accepted >= project.minimumAccepted, `${project.id} ${target} accepted ${accepted} < ${project.minimumAccepted}`);
+    }
   }
 }

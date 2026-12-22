@@ -16,7 +16,7 @@ const stringView = process.argv.includes("--string-view");
 const corpusId = process.argv.find((arg) => arg.startsWith("--corpus="))?.slice("--corpus=".length) ??
   (process.argv.includes("--llvm") ? "llvm" : undefined);
 const project = projects.find((entry) => entry.id === corpusId);
-if (corpusId !== undefined && (!project || !["glm", "nlohmann-json", "llvm", "clang"].includes(corpusId))) {
+if (corpusId !== undefined && (!project || !["glm", "nlohmann-json", "llvm", "clang", "microsoft-stl"].includes(corpusId))) {
   throw Error(`No runtime fixture for ${JSON.stringify(corpusId)}`);
 }
 const llvm = corpusId === "llvm";
@@ -32,6 +32,9 @@ if (corpusId === "nlohmann-json" && !live) {
 }
 if (corpusId === "clang" && !live) {
   throw Error("clang requires --live for debugger address-backed views");
+}
+if (corpusId === "microsoft-stl" && !live) {
+  throw Error("microsoft-stl requires --live for MSVC PDB symbols");
 }
 const corpus = project && loadCorpus(project);
 if (corpus && !corpus.source) throw Error(`Missing pinned corpus input ${corpus.path}. See docs/local-testing.md.`);

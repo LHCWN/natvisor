@@ -68,6 +68,12 @@ def _is_array_type(tp):
     return False if tp is _UNKNOWN_TYPE else tp.IsArrayType()
 
 
+def _is_record_type(tp):
+    if tp is _UNKNOWN_TYPE:
+        return False
+    return bool(tp.GetTypeClass() & (lldb.eTypeClassClass | lldb.eTypeClassStruct | lldb.eTypeClassUnion))
+
+
 def _array_address(value):
     if not _type(value).IsArrayType():
         return None

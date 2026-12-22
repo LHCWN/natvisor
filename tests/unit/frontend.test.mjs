@@ -73,6 +73,27 @@ test("operator binding, lazy ternary association and index scope", () => {
   assert.equal(parseExpression("values[$i]", true).expression.index.name, "$i");
 });
 
+test("hv is accepted as a heap-array pointer format", () => {
+  assert.deepEqual(parseExpression("data,hv"), {
+    expression: { kind: "identifier", name: "data" }, heapArray: true,
+  });
+  const xml = type(display("{data,hv}") +
+    expand('<Item Name="item">data,hv</Item><ExpandedItem>data,hv</ExpandedItem>'), "Heap");
+  for (const target of ["gdb", "lldb"]) {
+    const result = generate(xml, undefined, target);
+    assert.equal(result.status, "success", JSON.stringify(result.diagnostics));
+  }
+});
+
+test("hv sites do not report nested dependency warnings", () => {
+  const xml = type(display("{bad()}"), "Excluded") +
+    type(display("{ptr,hv}") + expand('<Item Name="item">ptr,hv</Item><ExpandedItem>ptr,hv</ExpandedItem>'), "Heap");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "accepted"]);
+  assert.deepEqual(result.coverage.rules[1].diagnostics, []);
+});
+
 test("display templates skip braces inside string literals", () => {
   assert.deepEqual(parseDisplay('{"a}b",sb}'), [
     { expression: { kind: "string", text: "a}b" }, format: "sb" },
@@ -208,7 +229,7 @@ test("strict failure and partial exclusion retain rule diagnostics for each back
   }
 });
 
-test("a skipped overlap and an expansion dependency require skipping related rules", () => {
+test("a skipped overlap propagates while nested expansion dependencies use runtime fallback", () => {
   const xml = [
     type(display("wildcard"), "Shape&lt;*&gt;"),
     type(display("{bad()}") + expand(""), "Shape&lt;int&gt;"),
@@ -218,11 +239,13 @@ test("a skipped overlap and an expansion dependency require skipping related rul
   ].join("\n");
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial");
-  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "skipped", "accepted", "accepted"]);
-  assert.ok(result.diagnostics.some((diagnostic) => diagnostic.code === "NV_DEPENDENCY"));
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
+    ["skipped", "skipped", "accepted", "accepted", "accepted"]);
+  const warning = result.coverage.rules[2].diagnostics.find((diagnostic) => diagnostic.code === "NV_DEPENDENCY");
+  assert.equal(warning?.severity, "warning");
 });
 
-test("partial mode excludes possible implicit nested summaries", () => {
+test("partial mode keeps rules whose implicit nested summaries fall back to raw fields", () => {
   const xml = [
     type(display("{unsupported()}"), "Child"),
     type(display("{child}"), "Parent"),
@@ -236,8 +259,9 @@ test("partial mode excludes possible implicit nested summaries", () => {
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial");
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "skipped", "skipped", "accepted", "accepted", "skipped", "accepted"]);
+      ["skipped", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted"]);
     assert.equal(result.coverage.rules[1].diagnostics[0].code, "NV_DEPENDENCY");
+    assert.equal(result.coverage.rules[1].diagnostics[0].severity, "warning");
   }
 });
 
@@ -895,7 +919,9 @@ test("partial mode tracks SmartPointer default visualization dependencies", () =
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "skipped", "accepted", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted"]);
+  assert.ok(result.coverage.rules[1].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
 });
 
 test("partial dependency analysis uses view visibility and known scalar casts", () => {
@@ -913,7 +939,7 @@ test("partial dependency analysis uses view visibility and known scalar casts", 
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "accepted", "skipped", "accepted", "skipped", "accepted", "skipped", "accepted"]);
+      ["skipped", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted"]);
   }
 });
 
@@ -930,7 +956,9 @@ test("partial dependency facts filter owner and declared-rule cast targets", () 
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "accepted", "accepted", "accepted", "accepted", "skipped", "skipped"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted", "accepted", "accepted"]);
+  assert.ok(result.coverage.rules[5].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
 });
 
 test("partial dependency facts use definitely evaluated conditions and pointer contexts", () => {
@@ -944,7 +972,7 @@ test("partial dependency facts use definitely evaluated conditions and pointer c
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "accepted", "skipped", "accepted", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted"]);
 });
 
 test("condition scalar proofs stay scoped to guarded sites and inherit through guards", () => {
@@ -958,7 +986,7 @@ test("condition scalar proofs stay scoped to guarded sites and inherit through g
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "skipped", "accepted", "skipped"]);
+      ["skipped", "accepted", "accepted", "accepted"]);
   }
 });
 
@@ -971,10 +999,12 @@ test("undeclared template argument aliases keep cast target dependencies", () =>
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "accepted", "skipped"]);
+    ["skipped", "accepted", "accepted"]);
+  assert.ok(result.coverage.rules[2].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
 });
 
-test("fact-based dependency propagation rechecks targets and reports why", () => {
+test("fact-based dependency warnings recheck targets and report why", () => {
   const xml = [
     type(display("{bad()}"), "Leaf"),
     type(display("{*(Target*)this}"), "Wrapper"),
@@ -985,11 +1015,12 @@ test("fact-based dependency propagation rechecks targets and reports why", () =>
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "skipped", "skipped", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted"]);
   const direct = result.coverage.rules.find((rule) => rule.type === "Direct");
   assert.match(direct.diagnostics[0].message, /Leaf/);
-  assert.match(direct.diagnostics[0].message, /Nested visualization may require an excluded type rule/);
+  assert.match(direct.diagnostics[0].message, /Nested visualization may fall back to raw display for an excluded type rule/);
   assert.match(direct.diagnostics[0].message, /"kind":"unary"/);
+  assert.equal(direct.diagnostics[0].severity, "warning");
 });
 
 test("partial dependency facts cover formatted IndexList and list/tree ValueNodes", () => {
@@ -1005,7 +1036,7 @@ test("partial dependency facts cover formatted IndexList and list/tree ValueNode
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "skipped", "skipped", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted"]);
 });
 
 test("partial dependency facts mark formatted ValueNode lengths scalar", () => {
@@ -1034,7 +1065,7 @@ test("partial dependency facts cover Item views, na, nd and CustomList yield nam
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "skipped", "skipped", "accepted", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted", "accepted", "accepted"]);
 });
 
 test("partial dependency facts do not treat address-of operands or yield names as scalar", () => {
@@ -1046,7 +1077,7 @@ test("partial dependency facts do not treat address-of operands or yield names a
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "accepted"]);
+    ["skipped", "accepted", "accepted"]);
 });
 
 test("partial mode treats expressions used as integer sizes as scalar", () => {
@@ -1059,10 +1090,10 @@ test("partial mode treats expressions used as integer sizes as scalar", () => {
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "accepted", "accepted"]);
+    ["skipped", "accepted", "accepted", "accepted"]);
 });
 
-test("selection fallbacks enter the partial nested dependency fixpoint", () => {
+test("selection fallbacks enter the partial dependency fixpoint", () => {
   const xml = [
     type(display("{bad()}"), "Thing", 'Priority="High" ExcludeView="debug"'),
     type(display("fallback"), "Thing", 'Priority="Low"'),
@@ -1073,7 +1104,7 @@ test("selection fallbacks enter the partial nested dependency fixpoint", () => {
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "skipped", "skipped", "accepted"]);
+      ["skipped", "skipped", "accepted", "accepted"]);
   }
 });
 
@@ -1088,9 +1119,10 @@ test("partial mode tracks nested visualization dependencies inside Synthetic chi
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "skipped", "skipped", "accepted"]);
+      ["skipped", "accepted", "accepted", "accepted"]);
     for (const index of [1, 2]) {
-      assert.ok(result.coverage.rules[index].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+      assert.ok(result.coverage.rules[index].diagnostics.some(({ code, severity }) =>
+        code === "NV_DEPENDENCY" && severity === "warning"));
     }
   }
 });

@@ -1,4 +1,5 @@
 const child = (name, value, type = "int") => [name, type, String(value)];
+const indexed = (values) => values.map((value, index) => child(`[${index}]`, value));
 const syntheticChild = (name, summary, children = []) =>
   [name, "synthetic", summary, ...(children.length ? [children] : [])];
 const scenario = (variable, summary, children = [], extra = {}) => ({ variable, summary, children, ...extra });
@@ -103,6 +104,15 @@ export function corpusCases(project, stringView, live = false, view = "") {
         child("Kind", 2, "clang::ParsedTemplateArgument::KindType"),
         ["Arg", "clang::TemplateName *", /^0x[0-9a-f]+(?: <[^>]+>)?$/],
       ], { summaryRegex: true }),
+    ];
+  }
+  if (project === "microsoft-stl") {
+    if (view !== "simple") throw Error("microsoft-stl runtime fixture requires NATVISOR_VIEW=simple");
+    return [
+      { variable: "msvc_vector", summary: "{ size=3 }", children: indexed([11, 22, 33]) },
+      { variable: "msvc_array", summary: "{ size=3 }", children: indexed([4, 5, 6]) },
+      { variable: "msvc_optional", summary: "42", children: [child("value", 42)] },
+      { variable: "msvc_optional_empty", summary: "nullopt", children: [] },
     ];
   }
   if (project === "llvm") return [

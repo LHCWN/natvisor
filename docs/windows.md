@@ -40,13 +40,25 @@ GitHub Actions fetches the pinned checkouts and checks coverage for the original
 
 Each library writes coverage and native debugger logs under `artifacts/windows/CLANG64`.
 
-For the MSVC/PDB profile, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
+## MSVC x64 PDB profile
+
+Install the CLANG64 LLDB, Python, CMake, and Ninja packages listed above. Visual Studio 2022 with the x64 C++ build tools must also be installed. From a native PowerShell prompt, fetch the pinned Microsoft STL Natvis and run the dedicated profile:
+
+```powershell
+./scripts/fetch-corpus.ps1 -Project microsoft-stl
+pwsh -NoProfile -File scripts/test-msvc-windows.ps1 -MsysRoot C:\msys64
+```
+
+The script locates Visual Studio with `vswhere.exe`, initializes the x64 `VsDevCmd.bat` environment, compiles `tests/corpus/msvc_fixture.cpp` with `cl.exe` using the pinned `stl/inc` headers (`/Od /Zi /DEBUG`, `/MTd`, `_ITERATOR_DEBUG_LEVEL=2`), runs the live LLDB PDB assertion suite for `std::vector<int>`, `std::array<int,3>`, and `std::optional<int>` in the `simple` view, and verifies that `natvisor_fixture.pdb` was produced. Logs, generated Python, and PDB artifacts are written under `artifacts/windows/MSVC`. The `msvc-pdb` GitHub Actions job runs the same steps on `windows-2022`.
+
+For a manual MSVC/PDB check, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
 
 ```powershell
 $env:NATVISOR_CXX = (Get-Command cl.exe).Source
 $env:NATVISOR_LLDB = 'C:\path\to\lldb.exe'
 $env:NATVISOR_TARGETS = 'lldb'
-npm run test:debuggers -- --live
+$env:NATVISOR_VIEW = 'simple'
+npm run test:debuggers -- --live --corpus=microsoft-stl
 ```
 
 For the Visual Studio reference profile, add `tests/fixtures/fixture.natvis` to the project, launch the MSVC fixture, and stop in `natvisor_stop`. Use Watch to compare summaries and children with [cases.mjs](../tests/integration/cases.mjs). Record the two stops, the Visual Studio version, and the observed values. The [test report](results.md) records the current Windows and PDB status.

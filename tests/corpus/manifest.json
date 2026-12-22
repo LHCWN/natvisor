@@ -46,6 +46,9 @@
       "release": "vs-2022-17.14",
       "license": "Apache-2.0 WITH LLVM-exception",
       "natvis": "stl/debugger/STL.natvis",
+      "sha256": "41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575",
+      "expectedRuleCount": 238,
+      "minimumAccepted": 230,
       "scenarios": ["vector", "array", "optional"],
       "profile": "MSVC 17.14, x64 PDB, _ITERATOR_DEBUG_LEVEL=2"
     }

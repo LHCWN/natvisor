@@ -85,6 +85,7 @@ export function parseCustomList(root: Element, binding: string, frontend: Fronte
           ...(parsed.view ? { view: parsed.view } : {}),
           ...(parsed.noAddress ? { noAddress: true } : {}),
           ...(parsed.noDerived ? { noDerived: true } : {}),
+          ...(parsed.heapArray ? { heapArray: true } : {}),
           ...(name ? { name } : {}), ...frontend.guard(node, locals),
         });
       } else if (node.tag === "Loop") {

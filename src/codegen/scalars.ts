@@ -735,12 +735,20 @@ def _enum_label(value):
     return str(number)
 
 
+def _heap_array(value):
+    if isinstance(value, str) or _kind(value) != "pointer":
+        raise _RenderError("hv requires a pointer")
+    raise _RenderError("hv heap-array bounds are unavailable")
+
+
 def _formatted_item(context, value, specification, length, view, depth, name, rule_id, budget):
     if specification in ("d", "g", "e", "f", "en"):
         return _format_child(context, value, specification)
     selected_view = view if view is not None else _DEFAULT_VIEW
     def summary(_parent, _view, _depth):
         with _view_scope(selected_view):
+            if specification == "hv":
+                return _heap_array(value)
             if specification in _string_formats:
                 return _format(context, value, specification, length, selected_view, depth)
             if specification == "array":
@@ -769,7 +777,7 @@ def _nested_summary(value, view, depth, include_address):
             return prefix + rendered
     if _kind(value) in ("pointer", "int", "bool", "float"):
         return prefix + _format(value, value, "", view=view, depth=depth + 1)
-    raise _RenderError("no summary for nested visualization in view " + (view or "<default>"))
+    return prefix + _raw_summary(value, view, depth)
 
 
 _STRING_VIEW_FORMATS = {
@@ -927,6 +935,8 @@ def _text(value, specification, length):
 
 
 def _format(context, value, specification, length=None, view=_DEFAULT_VIEW, depth=0):
+    if specification == "hv":
+        return _heap_array(value)
     if isinstance(value, str):
         if specification in _string_formats:
             return value if specification.endswith("b") else _json_quote(value)

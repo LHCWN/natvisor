@@ -49,11 +49,22 @@ npm run test:local:corpus
 
 This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the live LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks `llvm::ArrayRef<int>`, `llvm::StringRef` (including an embedded NUL), `llvm::SmallVector`, `llvm::SmallString`, `llvm::PointerIntPair`, `llvm::Expected` success and error states, `llvm::PointerUnion`, and live `llvm::Function`, `llvm::Argument`, `add`, and `ret` objects for declarative `getName()` and `getOpcodeName(...)`. The `Expected` and `PointerUnion` cases assert the explicit `unknown member buffer` and `unknown member Value` diagnostics from the pinned Natvis layout mismatches. It then runs the representative-layout Clang fixture in the default, `cmn`, and `flags` views. The live launch is required because the containers and LLVM IR use dynamic initialization. The checkout's Natvis files are used directly.
 
-For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries.
+For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. `scripts/fetch-corpus.sh [project ...]` fetches the pinned revisions for Linux/macOS; on Windows use `scripts/fetch-corpus.ps1 -Project glm,nlohmann-json` (its defaults cover those two projects) or pass `-Project microsoft-stl`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries; the runner verifies the pinned revision, the Natvis file's digest when declared, and the manifest's expected rule-count/minimum-accepted settings.
 
 ```bash
 NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:corpus -- llvm clang
 ```
+
+## Run the pinned Microsoft STL translation check
+
+The pinned Microsoft STL Natvis is `vs-2022-17.14` at commit `1f6e5b16ec02216665624c1e762f3732605cf2b4`. Fetch just that checkout and run the translation report:
+
+```bash
+bash scripts/fetch-corpus.sh microsoft-stl
+npm run test:corpus -- microsoft-stl
+```
+
+The manifest records its SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`, 238 rules, and a minimum of 230 accepted rules per backend. The current input translates 230 of 238 rules in partial mode; seven rules have direct unsupported constructs (`name()`, `what()`, `capacity()`, `CustomVisualizer`, extension intrinsics, and two long-double casts) and one generic `std::vector<*>` rule remains blocked by selection precedence. The nested dependency warnings use runtime raw fallback. The same check runs in the `stl-corpus` GitHub Actions job.
 
 ## Run the Clang Natvis fixture
 

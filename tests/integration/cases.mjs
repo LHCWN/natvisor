@@ -35,6 +35,7 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("bad_address", "size=1", [], {
       error: "Cannot access memory|(?:unavailable|incomplete) file-backed object|memory read|read memory from 0x0*1 failed|invalid address",
     }),
+    scenario("array_pointer_probe", "array size=3", indexed([31, 32, 33])),
     scenario("reverse_list", "reverse 4", indexed([4, 3, 2, 1])),
     scenario("empty_index", "reverse 0"),
     scenario("one_index", "reverse 1", indexed([17])),
@@ -173,6 +174,16 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("reinterpret_test", "reinterpret=37"),
     scenario("view_priority", "generic 51"),
     scenario("view_priority_owner", "special 51"),
+    scenario("raw_fallback", "fallback {x=77}", [["child", "RawChild", null]]),
+    scenario("reference_probe", "^\\[natvisor .*: no summary for nested visualization in view (?:<default>|debug)\\]$", [
+      ["ref", "int &", /^@?0x[0-9a-f]+/],
+    ], { summaryRegex: true }),
+    scenario("heap_array_probe", "^\\[natvisor .*: hv heap-array bounds are unavailable", [
+      ["ptr", "int *", /^0x[0-9a-f]+/],
+    ], { summaryRegex: true }),
+    scenario("heap_array_children", "heap children", [
+      ["item", "synthetic", /^\[natvisor .*: hv heap-array bounds are unavailable\]$/u],
+    ], { error: "hv heap-array bounds are unavailable" }),
   ];
 }
 
