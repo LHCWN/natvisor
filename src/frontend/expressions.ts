@@ -179,7 +179,12 @@ function parseTypeAt(tokens: readonly string[], start: number): ParsedType | und
       index++;
     }
     const normalized = normalizeBuiltin(words);
-    if (!normalized) return undefined;
+    if (!normalized) {
+      if (/\blong double\b/u.test(words.join(" "))) {
+        throw new InputError("NV_EXPRESSION", "Long double types are unsupported");
+      }
+      return undefined;
+    }
     base = normalized;
     definite = true;
   } else {

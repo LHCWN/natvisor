@@ -51,6 +51,19 @@
       "minimumAccepted": 231,
       "scenarios": ["vector", "array", "optional"],
       "profile": "MSVC 17.14, x64 PDB, _ITERATOR_DEBUG_LEVEL=2"
+    },
+    {
+      "id": "microsoft-stl-14.43",
+      "repository": "https://github.com/microsoft/STL.git",
+      "revision": "5e0ddadefd38b9ab50f2b8772ad4cb001133fd9d",
+      "release": "vs-2022-17.13",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "natvis": "stl/debugger/STL.natvis",
+      "sha256": "2c660e29c4ed0bfdf7f3c4155d768c8d7175a9e40a11e96582c405320f49520c",
+      "expectedRuleCount": 242,
+      "minimumAccepted": 235,
+      "scenarios": [],
+      "profile": "MSVC 14.43 translation snapshot"
     }
   ]
 }

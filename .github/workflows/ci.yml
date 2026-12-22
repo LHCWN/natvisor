@@ -36,9 +36,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Fetch pinned Microsoft STL Natvis
-        run: bash scripts/fetch-corpus.sh microsoft-stl
+        run: bash scripts/fetch-corpus.sh microsoft-stl microsoft-stl-14.43
       - name: Verify pinned Microsoft STL translation coverage
-        run: npm run test:corpus -- microsoft-stl
+        run: npm run test:corpus -- microsoft-stl microsoft-stl-14.43
 
   msvc-pdb:
     runs-on: windows-2022

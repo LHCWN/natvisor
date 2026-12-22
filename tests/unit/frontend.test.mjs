@@ -814,6 +814,12 @@ test("floating-point expressions emit target arithmetic and numeric casts", () =
     assert.ok(result.diagnostics.some(({ code }) => code === "NV_EXCEPTION" || code === "NV_EXPRESSION"));
   }
 });
+test("long double casts report an explicit diagnostic", () => {
+  const result = generate(type(display("{*(long double*)ptr}")));
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({ code, message }) =>
+    code === "NV_EXPRESSION" && /long double.*unsupported/i.test(message)), JSON.stringify(result.diagnostics));
+});
 test("local bit reinterpretation supports only width-preserving scalar dereferences", () => {
   const xml = custom('<Variable Name="i" InitialValue="1"/>' +
     '<Variable Name="f" InitialValue="*(float *)&amp;i"/><Item Name="f">f,g</Item>');

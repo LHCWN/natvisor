@@ -49,22 +49,22 @@ npm run test:local:corpus
 
 This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the live LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks `llvm::ArrayRef<int>`, `llvm::StringRef` (including an embedded NUL), `llvm::SmallVector`, `llvm::SmallString`, `llvm::PointerIntPair`, `llvm::Expected` success and error states, `llvm::PointerUnion`, and live `llvm::Function`, `llvm::Argument`, `add`, and `ret` objects for declarative `getName()` and `getOpcodeName(...)`. The `Expected` and `PointerUnion` cases assert the explicit `unknown member buffer` and `unknown member Value` diagnostics from the pinned Natvis layout mismatches. It then runs the representative-layout Clang fixture in the default, `cmn`, and `flags` views. The live launch is required because the containers and LLVM IR use dynamic initialization. The checkout's Natvis files are used directly.
 
-For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. `scripts/fetch-corpus.sh [project ...]` fetches the pinned revisions for Linux/macOS; on Windows use `scripts/fetch-corpus.ps1 -Project glm,nlohmann-json` (its defaults cover those two projects) or pass `-Project microsoft-stl`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries; the runner verifies the pinned revision, the Natvis file's digest when declared, and the manifest's expected rule-count/minimum-accepted settings.
+For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. `scripts/fetch-corpus.sh [project ...]` fetches the pinned revisions for Linux/macOS; on Windows use `scripts/fetch-corpus.ps1 -Project glm,nlohmann-json` (its defaults cover those two projects) or pass `-Project microsoft-stl` (or `microsoft-stl-14.43`). For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries; the runner verifies the pinned revision, the Natvis file's digest when declared, and the manifest's expected rule-count/minimum-accepted settings.
 
 ```bash
 NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:corpus -- llvm clang
 ```
 
-## Run the pinned Microsoft STL translation check
+## Run the pinned Microsoft STL translation checks
 
-The pinned Microsoft STL Natvis is `vs-2022-17.14` at commit `1f6e5b16ec02216665624c1e762f3732605cf2b4`. Fetch just that checkout and run the translation report:
+The corpus manifest pins two unmodified Microsoft STL Natvis snapshots: `vs-2022-17.14` at commit `1f6e5b16ec02216665624c1e762f3732605cf2b4`, and the VS 2022 14.43 input matching `vs-2022-17.13` at commit `5e0ddadefd38b9ab50f2b8772ad4cb001133fd9d`. Fetch both checkouts and run the translation reports:
 
 ```bash
-bash scripts/fetch-corpus.sh microsoft-stl
-npm run test:corpus -- microsoft-stl
+bash scripts/fetch-corpus.sh microsoft-stl microsoft-stl-14.43
+npm run test:corpus -- microsoft-stl microsoft-stl-14.43
 ```
 
-The manifest records its SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`, 238 rules, and a minimum of 231 accepted rules per backend. The current input translates 231 of 238 rules in partial mode; seven rules have direct unsupported constructs (`name()`, `what()`, `capacity()`, `CustomVisualizer`, extension intrinsics, and two long-double casts). Accepted generic rules overlapping excluded specializations and nested dependency sites carry `NV_DEPENDENCY` warnings, with runtime validation/raw fallback. The same check runs in the `stl-corpus` GitHub Actions job.
+The manifest records the `vs-2022-17.14` input's SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`, 238 rules, and minimum of 231 accepted rules per backend; it translates 231 of 238 rules in partial mode with 127 `NV_DEPENDENCY` warnings. The 14.43 input has SHA-256 `2c660e29c4ed0bfdf7f3c4155d768c8d7175a9e40a11e96582c405320f49520c`, 242 rules, and minimum of 235 accepted rules per backend; it translates 235 of 242 rules with 126 `NV_DEPENDENCY` warnings. In each input seven rules have direct unsupported constructs (`name()`, `what()`, `capacity()`, `CustomVisualizer`, the extension intrinsics in `std::coroutine_handle<*>`, and two long-double casts). Accepted generic rules overlapping excluded specializations and nested dependency sites carry `NV_DEPENDENCY` warnings, with runtime validation/raw fallback. The same checks run in the `stl-corpus` GitHub Actions job.
 
 ## Run the Clang Natvis fixture
 
