@@ -75,6 +75,38 @@ jobs:
             artifacts/windows/MSVC/**/*.py
             artifacts/windows/MSVC/**/*.pdb
 
+  clangcl-pdb:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24.12.0"
+          cache: npm
+      - uses: msys2/setup-msys2@v2
+        id: msys
+        with:
+          msystem: CLANG64
+          update: true
+          pacboy: lldb:p python:p cmake:p ninja:p
+      - run: npm ci
+      - name: Build and verify clang-cl x64 PDB fixture
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys.outputs.msys2-location }}
+        run: ./scripts/test-clangcl-windows.ps1 -MsysRoot $env:MSYS_ROOT
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: debugger-clangcl
+          path: |
+            artifacts/windows/CLANGCL/*.log
+            artifacts/windows/CLANGCL/**/*.log
+            artifacts/windows/CLANGCL/**/*.json
+            artifacts/windows/CLANGCL/**/*.py
+            artifacts/windows/CLANGCL/**/*.pdb
+
   windows-debuggers:
     runs-on: windows-2022
     timeout-minutes: 30

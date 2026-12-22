@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { generateGdb, generateLldb, parseNatvis, transpile } from "natvisor";
 import { parseDisplay, parseExpression } from "../../dist/frontend/expressions.js";
-import { exact, overlaps, parseTypePattern, typeRegex } from "../../dist/frontend/types.js";
+import { exact, overlaps, parseTypePattern, subset, typeRegex } from "../../dist/frontend/types.js";
 
 const uri = "http://schemas.microsoft.com/vstudio/debugger/natvis/2010";
 const document = (body = "") => `<AutoVisualizer xmlns="${uri}">\n${body}\n</AutoVisualizer>`;
@@ -519,6 +519,20 @@ test("Intrinsic metadata attributes are accepted and validated", () => {
   }
 });
 
+test("top-level Intrinsic declarations validate attributes and children", () => {
+  const result = transpile(source(document(
+    '<Intrinsic Name="global_bad" Expression="1" Extra="yes"><Unsupported/></Intrinsic>'
+  )), "gdb");
+  assert.equal(result.status, "failure");
+  assert.ok(result.diagnostics.some(({ code, message }) =>
+    code === "NV_ATTRIBUTE" && message.includes("Extra")), JSON.stringify(result.diagnostics));
+  assert.ok(result.diagnostics.some(({ code, message }) =>
+    code === "NV_ELEMENT" && message.includes("Unsupported")), JSON.stringify(result.diagnostics));
+  const extension = transpile(source(document('<Intrinsic Name="native" SourceId="FA88A41F-A641-47C8-8373-4889B7564FCF"/>')), "lldb");
+  assert.equal(extension.status, "failure");
+  assert.ok(extension.diagnostics.some(({ code }) => code === "NV_INTRINSIC"));
+});
+
 test("debugger-extension Intrinsics report an explicit unsupported evaluator diagnostic", () => {
   const declarations = '<Intrinsic Name="native" SourceId="FA88A41F-A641-47C8-8373-4889B7564FCF" ' +
     'LanguageId="3A12D0B7-C26C-11D0-B442-00A0244A1DD2" Id="1" ReturnType="int">' +
@@ -615,6 +629,11 @@ test("intrinsic graph expansion has a static work limit", () => {
   const result = generate(type(declarations + display("{f10()}")));
   assert.equal(result.status, "failure");
   assert.ok(result.diagnostics.some(({ code }) => code === "NV_INTRINSIC_LIMIT"));
+  const chain = '<Intrinsic Name="c0" Expression="1"/>' + Array.from({ length: 24 }, (_, n) =>
+    '<Intrinsic Name="c' + (n + 1) + '" Expression="c' + n + '()"/>').join("");
+  const deep = generate(type(chain + display("{c24()}")));
+  assert.equal(deep.status, "failure");
+  assert.ok(deep.diagnostics.some(({ code }) => code === "NV_INTRINSIC_LIMIT"));
 });
 
 test("rules with disjoint named views share a type without masking each other", () => {
@@ -815,10 +834,13 @@ test("floating-point expressions emit target arithmetic and numeric casts", () =
   }
 });
 test("long double casts report an explicit diagnostic", () => {
-  const result = generate(type(display("{*(long double*)ptr}")));
-  assert.equal(result.status, "failure");
-  assert.ok(result.diagnostics.some(({ code, message }) =>
-    code === "NV_EXPRESSION" && /long double.*unsupported/i.test(message)), JSON.stringify(result.diagnostics));
+  for (const expression of ["*(long double*)ptr", "sizeof(long double)", "reinterpret_cast&lt;long double*&gt;(ptr)"]) {
+    const result = generate(type(display(`{${expression}}`)));
+    assert.equal(result.status, "failure", expression);
+    assert.ok(result.diagnostics.some(({ code, message }) =>
+      code === "NV_EXPRESSION" && /long double.*unsupported/i.test(message)), expression + " " +
+      JSON.stringify(result.diagnostics));
+  }
 });
 test("local bit reinterpretation supports only width-preserving scalar dereferences", () => {
   const xml = custom('<Variable Name="i" InitialValue="1"/>' +
@@ -1248,6 +1270,7 @@ test("qualified, const, alias and template cast types parse", () => {
     ["(llvm::ArrayType*)p", "llvm::ArrayType *"],
     ["(llvm::Use**)p", "llvm::Use * *"],
     ["(llvm::ArrayRef<clang::TemplateArgument> *)p", "llvm::ArrayRef<clang::TemplateArgument> *"],
+    ["reinterpret_cast<Outer<Inner<int>>>(p)", "Outer<Inner<int>>"],
     ["(storage_type *)buffer", "storage_type *"],
     ["(MapEntryTy**)table", "MapEntryTy * *"],
     ["(llvm::ISD::NodeType)this->NodeType", "llvm::ISD::NodeType"],
@@ -1259,12 +1282,22 @@ test("qualified, const, alias and template cast types parse", () => {
   }
   for (const [text, type] of [
     ["sizeof(llvm::ArrayRef<clang::TemplateArgument>)", "llvm::ArrayRef<clang::TemplateArgument>"],
+    ["sizeof(Outer<Inner<int>>)", "Outer<Inner<int>>"],
     ["sizeof(const unsigned char *)", "const unsigned char *"],
     ["sizeof(MyType)", "MyType"],
   ]) {
     const parsed = parseExpression(text);
     assert.deepEqual(parsed.expression, { kind: "sizeof", type }, text);
   }
+});
+
+test("type pattern overlap and subset handle argument packs", () => {
+  assert.equal(overlaps(parseTypePattern("A<*,int>"), parseTypePattern("A<int>")), false);
+  assert.equal(overlaps(parseTypePattern("A<*>"), parseTypePattern("A<int,float>")), true);
+  assert.equal(subset(parseTypePattern("A<int>"), parseTypePattern("A<*>")), true);
+  assert.equal(subset(parseTypePattern("A<*,int>"), parseTypePattern("A<*>")), true);
+  assert.equal(subset(parseTypePattern("A<*>"), parseTypePattern("A<int>")), false);
+  assert.equal(subset(parseTypePattern("A<int,float>"), parseTypePattern("A<*,int>")), false);
 });
 
 test("template parameters, nested enum scopes and string literals parse", () => {

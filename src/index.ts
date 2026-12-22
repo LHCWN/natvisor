@@ -12,7 +12,7 @@ export type {
   RuleCoverage, Target, TranspilationResult,
 } from "./model.js";
 
-const version = "0.3.0";
+const version = "1.0.0";
 const defaults = {
   mode: "strict",
   view: "",

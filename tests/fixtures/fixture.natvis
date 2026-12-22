@@ -41,6 +41,13 @@
     <DisplayString>reverse {size}</DisplayString>
     <Expand><IndexListItems><Size>size</Size><ValueNode>values[size - $i - 1],d</ValueNode></IndexListItems></Expand>
   </Type>
+  <Type Name="ConditionalIndex">
+    <DisplayString>conditional index</DisplayString>
+    <Expand><IndexListItems><Size>size</Size>
+      <ValueNode Condition="values[$i] &gt;= 0">values[$i],d</ValueNode>
+      <ValueNode>-values[$i],d</ValueNode>
+    </IndexListItems></Expand>
+  </Type>
   <Type Name="List">
     <DisplayString>list {size}</DisplayString>
     <Expand><LinkedListItems>
@@ -77,6 +84,10 @@
   <Type Name="demo::TemplateCount&lt;*,*&gt;">
     <DisplayString>{&quot;quoted&quot;,s8}{&quot; raw&quot;,sb} count={$T2}</DisplayString>
     <Expand><Item Name="lit">&quot;$T2&quot;,s8b</Item></Expand>
+  </Type>
+  <Type Name="demo::TemplateArray&lt;*,*&gt;">
+    <DisplayString>array={$T2}</DisplayString>
+    <Expand><ArrayItems><Size>$T2</Size><ValuePointer>values</ValuePointer></ArrayItems></Expand>
   </Type>
   <Type Name="demo::AliasPtr&lt;*&gt;">
     <DisplayString>{(value_type*)data,s8}</DisplayString>

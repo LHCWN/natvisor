@@ -10,7 +10,7 @@ npm run build
 npm pack
 ```
 
-Install the resulting archive in a consumer project with `npm install /path/to/natvisor-0.3.0.tgz`. The package provides an ESM entry point and TypeScript declarations for Node.js 22 and newer. Generated scripts require a debugger with embedded Python 3.9 or newer. See the [tested versions](docs/environment.md).
+Install the resulting archive in a consumer project with `npm install /path/to/natvisor-1.0.0.tgz`. The package provides an ESM entry point and TypeScript declarations for Node.js 22 and newer. Generated scripts require a debugger with embedded Python 3.9 or newer. See the [tested versions](docs/environment.md).
 
 ## Use the public API
 

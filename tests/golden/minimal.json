@@ -3,7 +3,7 @@
     "sha256": "29e3e332bd6c94231eccc5e23ed4b4bed9de66d647705f5a9f9de3c6a1f9d4ca",
     "coverage": {
       "schemaVersion": 1,
-      "libraryVersion": "0.3.0",
+      "libraryVersion": "1.0.0",
       "target": "gdb",
       "sources": [
         "minimal.natvis"
@@ -43,7 +43,7 @@
     "sha256": "846c7fbf43726a5b6bbef956bb441f45e6471eda751829209aedaa6963d6f48c",
     "coverage": {
       "schemaVersion": 1,
-      "libraryVersion": "0.3.0",
+      "libraryVersion": "1.0.0",
       "target": "lldb",
       "sources": [
         "minimal.natvis"

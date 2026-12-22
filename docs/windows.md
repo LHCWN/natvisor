@@ -49,7 +49,7 @@ Install the CLANG64 LLDB, Python, CMake, and Ninja packages listed above. Visual
 pwsh -NoProfile -File scripts/test-msvc-windows.ps1 -MsysRoot C:\msys64
 ```
 
-The script locates Visual Studio with `vswhere.exe`, initializes the x64 `VsDevCmd.bat` environment, compiles `tests/corpus/msvc_fixture.cpp` with `cl.exe` using the pinned `stl/inc` headers (`/Od /Zi /DEBUG`, `/MTd`, `_ITERATOR_DEBUG_LEVEL=2`), runs the live LLDB PDB assertion suite for `std::vector<int>`, `std::array<int,3>`, and `std::optional<int>` in the `simple` view, and verifies that `natvisor_fixture.pdb` was produced. Logs, generated Python, and PDB artifacts are written under `artifacts/windows/MSVC`. The `msvc-pdb` GitHub Actions job runs the same steps on `windows-2022`.
+The script locates Visual Studio with `vswhere.exe`, initializes the x64 `VsDevCmd.bat` environment, compiles `tests/corpus/msvc_fixture.cpp` with `cl.exe` using the pinned `stl/inc` headers (`/Od /Zi /DEBUG`, `/MTd`, `_ITERATOR_DEBUG_LEVEL=2`), runs the live LLDB PDB assertion suite for `std::vector`, `std::array`, `std::optional`, `std::pair`, `std::list`, `std::map`, `std::unique_ptr`, `std::shared_ptr`, `std::weak_ptr`, and vector/list iterators in the `simple` view, and verifies that `natvisor_fixture.pdb` was produced. Logs, generated Python, and PDB artifacts are written under `artifacts/windows/MSVC`. The `msvc-pdb` GitHub Actions job runs the same steps on `windows-2022`.
 
 For a manual MSVC/PDB check, open an x64 Developer PowerShell and use a Windows build of LLDB with working embedded Python.
 
@@ -62,3 +62,13 @@ npm run test:debuggers -- --live --corpus=microsoft-stl
 ```
 
 For the Visual Studio reference profile, add `tests/fixtures/fixture.natvis` to the project, launch the MSVC fixture, and stop in `natvisor_stop`. Use Watch to compare summaries and children with [cases.mjs](../tests/integration/cases.mjs). Record the two stops, the Visual Studio version, and the observed values. The [test report](results.md) records the current Windows and PDB status.
+
+## clang-cl x64 PDB profile
+
+The clang-cl profile uses the same Visual Studio environment, MSYS2 CLANG64 LLDB, and fixture as the native CLANG64 PE/DWARF profile, but emits PE/PDB CodeView debug information. Install the LLVM toolchain or Visual Studio Clang component alongside the x64 C++ tools, then run:
+
+```powershell
+pwsh -NoProfile -File scripts/test-clangcl-windows.ps1 -MsysRoot C:\msys64
+```
+
+The script locates `clang-cl.exe`, initializes `VsDevCmd.bat`, compiles `tests/fixtures/fixture.cpp` with `/Od /Zi /DEBUG` through CMake and Ninja, runs the live LLDB PDB assertion suite, and verifies that `natvisor_fixture.pdb` was produced. Logs and generated artifacts are written under `artifacts/windows/CLANGCL`. The `clangcl-pdb` GitHub Actions job runs the same steps on `windows-2022`. LLDB's PDB reader does not expose type enumeration or some scoped type metadata, so this profile runs 115 of the 126 fixture scenarios that do not depend on nested template type lookup, typedef aliases, enum scope discovery, or derived-type discovery; those scenarios remain covered by the PE/DWARF profiles.

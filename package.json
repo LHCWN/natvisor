@@ -1,6 +1,6 @@
 {
   "name": "natvisor",
-  "version": "0.3.0",
+  "version": "1.0.0",
   "description": "Transpile Natvis to standalone GDB and LLDB Python formatters",
   "type": "module",
   "engines": {

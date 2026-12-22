@@ -49,7 +49,7 @@
       "sha256": "41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575",
       "expectedRuleCount": 238,
       "minimumAccepted": 231,
-      "scenarios": ["vector", "array", "optional"],
+      "scenarios": ["vector", "array", "optional", "pair", "list", "map", "unique_ptr", "shared_ptr", "weak_ptr", "iterators"],
       "profile": "MSVC 17.14, x64 PDB, _ITERATOR_DEBUG_LEVEL=2"
     },
     {

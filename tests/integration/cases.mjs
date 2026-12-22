@@ -37,6 +37,7 @@ export function expectations(windows, view = "", stringView = false) {
     }),
     scenario("array_pointer_probe", "array size=3", indexed([31, 32, 33])),
     scenario("reverse_list", "reverse 4", indexed([4, 3, 2, 1])),
+    scenario("conditional_index", "conditional index", indexed([5, 6, 7])),
     scenario("empty_index", "reverse 0"),
     scenario("one_index", "reverse 1", indexed([17])),
     scenario("empty_list", "list 0"),
@@ -60,6 +61,7 @@ export function expectations(windows, view = "", stringView = false) {
     scenario("nested_pair", "pair", [["a", "demo::Box<int>", null], ["b", "demo::Box<demo::Box<int>>", null]]),
     scenario("template_info", "7", [child("mask", 7, "demo::Info::Values")]),
     scenario("template_count", '"quoted" raw count=9', [syntheticChild("lit", "9")]),
+    scenario("template_array", "array=3", indexed([4, 5, 6])),
     scenario("alias_ptr", '"alias"', [syntheticChild("value", '"alias"')]),
     scenario("template_cast", '"tmpl"'),
     scenario("casting", 'hello raw=Mask bytes=[7, 0]', [

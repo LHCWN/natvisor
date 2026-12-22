@@ -1,4 +1,4 @@
-# Natvisor 0.3.0 compatibility
+# Natvisor 1.0.0 compatibility
 
 | Construct | GDB and LLDB behavior |
 | --- | --- |

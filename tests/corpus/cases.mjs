@@ -113,6 +113,21 @@ export function corpusCases(project, stringView, live = false, view = "") {
       { variable: "msvc_array", summary: "{ size=3 }", children: indexed([4, 5, 6]) },
       { variable: "msvc_optional", summary: "42", children: [child("value", 42)] },
       { variable: "msvc_optional_empty", summary: "nullopt", children: [] },
+      { variable: "msvc_pair", summary: "(11, 22)", children: [child("first", 11), child("second", 22)] },
+      { variable: "msvc_list", summary: "{ size=2 }", children: indexed([10, 20]) },
+      { variable: "msvc_map", summary: "{ size=2 }", children: [
+        syntheticChild("[1]", "10"), syntheticChild("[2]", "20"),
+      ] },
+      { variable: "msvc_unique_ptr", summary: "unique_ptr 42", children: [], ignoreChildren: true },
+      { variable: "msvc_unique_ptr_empty", summary: "empty", children: [], ignoreChildren: true },
+      { variable: "msvc_shared_ptr", summary: /^shared_ptr 43 \[1 strong ref, 1 weak ref\]/, children: [],
+        summaryRegex: true, ignoreChildren: true },
+      { variable: "msvc_shared_ptr_empty", summary: "empty", children: [], ignoreChildren: true },
+      { variable: "msvc_weak_ptr", summary: /^weak_ptr 43 \[1 strong ref, 1 weak ref\]/, children: [],
+        summaryRegex: true, ignoreChildren: true },
+      { variable: "msvc_weak_ptr_empty", summary: "empty", children: [], ignoreChildren: true },
+      { variable: "msvc_vector_iterator", summary: "22", children: [], ignoreChildren: true },
+      { variable: "msvc_list_iterator", summary: "10", children: [], ignoreChildren: true },
     ];
   }
   if (project === "llvm") return [

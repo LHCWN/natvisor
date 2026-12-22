@@ -40,7 +40,15 @@ const corpus = project && loadCorpus(project);
 if (corpus && !corpus.source) throw Error(`Missing pinned corpus input ${corpus.path}. See docs/local-testing.md.`);
 const verifyResume = live && !project;
 const targets = process.env.NATVISOR_TARGETS?.split(",") ?? ["gdb", "lldb"];
-const items = project ? corpusCases(project.id, stringView, live, view) : expectations(windows, view, stringView);
+let items = project ? corpusCases(project.id, stringView, live, view) : expectations(windows, view, stringView);
+if (process.env.NATVISOR_PDB_SUBSET === "1") {
+  const unsupported = new Set([
+    "nested_box", "template_info", "alias_ptr", "casting",
+    "enum_high", "enum_low", "enum_other", "declarative_instruction",
+    "inherit_derived", "inherit_hidden_derived", "inherit_alias_derived",
+  ]);
+  items = items.filter((item) => !unsupported.has(item.variable));
+}
 const timeout = Number(process.env.NATVISOR_TIMEOUT_MS ?? 60_000);
 mkdirSync(directory, { recursive: true });
 
