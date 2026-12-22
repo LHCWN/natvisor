@@ -33,11 +33,11 @@ On native Windows, use [the PowerShell wrapper](windows.md). The ELF profile is 
 
 ## Run the original LLVM Natvis
 
-Use LLVM revision `d9e90fd83ac2cb43cac950872493cdb2f723335c`, as pinned in [the corpus manifest](../tests/corpus/manifest.json). The fixture needs LLVM headers, generated configuration headers, and the `LLVMSupport` and `LLVMDemangle` archives from that build. For a configured LLVM Ninja build, these targets can be built on their own.
+Use LLVM revision `d9e90fd83ac2cb43cac950872493cdb2f723335c`, as pinned in [the corpus manifest](../tests/corpus/manifest.json). The fixture needs LLVM headers, generated configuration headers, and the `LLVMCore`, `LLVMSupport`, and `LLVMDemangle` archives from that build. For a configured LLVM Ninja build, these targets can be built on their own; `LLVMCore` pulls in its archive dependencies.
 
 ```bash
 cmake -S /path/to/llvm-project/llvm -B /path/to/llvm-build -G Ninja
-cmake --build /path/to/llvm-build --target LLVMSupport LLVMDemangle
+cmake --build /path/to/llvm-build --target LLVMCore LLVMSupport LLVMDemangle
 ```
 
 ```bash
@@ -47,12 +47,22 @@ NATVISOR_LLDB=/path/to/lldb \
 npm run test:local:corpus
 ```
 
-This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the live LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks `llvm::ArrayRef<int>`, `llvm::StringRef` (including an embedded NUL), `llvm::SmallVector`, `llvm::SmallString`, `llvm::PointerIntPair`, and constructs `llvm::Expected`. The live launch is required because the containers use dynamic initialization. The checkout's Natvis files are used directly.
+This checks the pinned LLVM and Clang Natvis inputs for both backends. It then runs the live LLVM fixture in GDB and LLDB with ordinary summaries and repeats it with `StringView` enabled. The fixture checks `llvm::ArrayRef<int>`, `llvm::StringRef` (including an embedded NUL), `llvm::SmallVector`, `llvm::SmallString`, `llvm::PointerIntPair`, `llvm::Expected` success and error states, `llvm::PointerUnion`, and live `llvm::Function`, `llvm::Argument`, `add`, and `ret` objects for declarative `getName()` and `getOpcodeName(...)`. The `Expected` and `PointerUnion` cases assert the explicit `unknown member buffer` and `unknown member Value` diagnostics from the pinned Natvis layout mismatches. It then runs the representative-layout Clang fixture in the default, `cmn`, and `flags` views. The live launch is required because the containers and LLVM IR use dynamic initialization. The checkout's Natvis files are used directly.
 
 For translation coverage only, install the desired pinned checkouts under `artifacts/corpus/cache` or set `NATVISOR_CORPUS_ROOT`. For LLVM and Clang, you may also set `NATVISOR_LLVM_CHECKOUT`. Positional project names select the manifest entries.
 
 ```bash
 NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:corpus -- llvm clang
+```
+
+## Run the Clang Natvis fixture
+
+The Clang fixture defines representative layouts for the selected pinned Clang Natvis rules rather than building a Clang AST. It exercises `clang::Type` dispatch for Builtin, Pointer, ConstantArray, and Record types, cached flags, `clang::DeclaratorDecl`, `clang::FieldDecl`, `clang::TagDecl` with its `DeclContext` member list, and the recovered `clang::ParsedTemplateArgument` DisplayString. The default view covers `cmn`, `poly`, `cpp`, `left`, `right`, and `flags` substitutions; `cmn` and `flags` can also be selected as root views.
+
+```bash
+NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project npm run test:local -- --corpus=clang --live
+NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project NATVISOR_VIEW=cmn npm run test:local -- --corpus=clang --live
+NATVISOR_LLVM_CHECKOUT=/path/to/llvm-project NATVISOR_VIEW=flags npm run test:local -- --corpus=clang --live
 ```
 
 ## Run the GLM and nlohmann/json Natvis
@@ -69,6 +79,6 @@ The GLM checks cover formatted scalar and Boolean vectors, zero and nonzero floa
 
 ## Find diagnostic output
 
-The integration suites write `result.json`, generated Python, coverage, exact debugger commands, and per-debugger logs under `artifacts/debuggers` in a directory named after the selected profile. Set `NATVISOR_ARTIFACTS` to choose a location. For the LLVM corpus wrapper, the variable points to the parent of its two debugger profiles. Translation-only corpus reports go to `artifacts/corpus/reports`.
+The integration suites write `result.json`, generated Python, coverage, exact debugger commands, and per-debugger logs under `artifacts/debuggers` in a directory named after the selected profile. Set `NATVISOR_ARTIFACTS` to choose a location. For the LLVM and Clang corpus wrapper, the variable points to the parent of its debugger profiles. Translation-only corpus reports go to `artifacts/corpus/reports`.
 
 An accepted corpus rule has reached code generation. A debugger import checks formatter registration. A fixture result checks actual summaries, child names, types, values, and ordering. See the [observed results](results.md) for the level reached by each project.

@@ -152,15 +152,15 @@ def _nested_enum_constant(context, scope_type, name):
     prefix = _normalize_type_name(scope_type.GetName() or "")
     if not prefix:
         return None
-    matches = []
+    matches = {}
     for candidate in _all_enum_types(context):
         candidate_name = _normalize_type_name(candidate.GetName() or "")
         if not candidate_name.startswith(prefix + "::"):
             continue
         number = _enum_member(candidate, name)
-        if number is not None:
-            matches.append((candidate, number))
-    return matches[0] if len(matches) == 1 else None
+        if number is not None and candidate_name not in matches:
+            matches[candidate_name] = (candidate, number)
+    return next(iter(matches.values())) if len(matches) == 1 else None
 
 
 def _enum_constant_in_type(context, tp, name, depth=0):
@@ -193,14 +193,38 @@ def _enum_constant_value(value, name):
     return _make(value, enum_type, number, name)
 
 
+def _namespace_enum_constant(context, scope, name):
+    prefix = _normalize_type_name(scope) + "::"
+    direct, nested = {}, {}
+    for candidate in _all_enum_types(context):
+        candidate_name = _normalize_type_name(candidate.GetName() or "")
+        if not candidate_name.startswith(prefix):
+            continue
+        number = _enum_member(candidate, name)
+        if number is None:
+            continue
+        bucket = nested if "::" in candidate_name[len(prefix):] else direct
+        bucket.setdefault(candidate_name, (candidate, number))
+    matches = list(direct.values()) or list(nested.values())
+    return matches[0] if len(matches) == 1 else None
+
+
 def _lookup_enum_constant(context, scope, name):
-    tp = _resolve_scope_type(context, scope)
-    if _is_enum(tp):
-        number = _enum_member(tp, name)
-        if number is not None:
-            return tp, number
-        raise _RenderError("unknown enumerator: " + scope + "::" + name)
-    found = _nested_enum_constant(context, tp, name)
+    tp = None
+    try:
+        tp = _resolve_scope_type(context, scope)
+    except _RenderError:
+        pass
+    if tp is not None:
+        if _is_enum(tp):
+            number = _enum_member(tp, name)
+            if number is not None:
+                return tp, number
+            raise _RenderError("unknown enumerator: " + scope + "::" + name)
+        found = _nested_enum_constant(context, tp, name)
+        if found is not None:
+            return found
+    found = _namespace_enum_constant(context, scope, name)
     if found is not None:
         return found
     raise _RenderError("unknown enumerator: " + scope + "::" + name)
@@ -334,9 +358,37 @@ def _strip_template(name):
     return name if position < 0 else name[:position]
 
 
+_ALL_TYPES = [None]
+
+
+def _all_types(context):
+    if _ALL_TYPES[0] is not None:
+        return _ALL_TYPES[0]
+    target = context.GetTarget() if hasattr(context, "GetTarget") else context
+    masks = (lldb.eTypeClassClass | lldb.eTypeClassStruct |
+             lldb.eTypeClassUnion | lldb.eTypeClassEnumeration)
+    result = {}
+    for module_index in range(target.GetNumModules()):
+        types = target.GetModuleAtIndex(module_index).GetTypes(masks)
+        for index in range(types.GetSize()):
+            tp = types.GetTypeAtIndex(index)
+            if not tp.IsValid():
+                continue
+            tp = tp.GetCanonicalType().GetUnqualifiedType()
+            key = _normalize_type_name(tp.GetName() or "")
+            if key and key not in result:
+                result[key] = tp
+    _ALL_TYPES[0] = result
+    return result
+
+
 def _lookup_type_name(context, name):
-    tp = context.GetTarget().FindFirstType(name)
-    return tp.GetCanonicalType().GetUnqualifiedType() if tp.IsValid() else None
+    target = context.GetTarget()
+    tp = target.FindFirstType(name)
+    if tp.IsValid():
+        return tp.GetCanonicalType().GetUnqualifiedType()
+    tp = _all_types(target).get(_normalize_type_name(name))
+    return tp if tp is not None else None
 
 
 def _base_type_names(tp, depth=0, seen=None):

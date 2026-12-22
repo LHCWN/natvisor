@@ -40,6 +40,8 @@ def describe(name, value, depth=0):
 def probe(case):
     name = case["variable"]
     value = gdb.parse_and_eval(name)
+    if case.get("deref"):
+        value = value.dereference()
     printer = gdb.default_visualizer(value)
     if case.get("raw"):
         if printer is not None:

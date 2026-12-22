@@ -26,8 +26,8 @@
       "revision": "d9e90fd83ac2cb43cac950872493cdb2f723335c",
       "license": "Apache-2.0 WITH LLVM-exception",
       "natvis": "llvm/utils/LLVMVisualizers/llvm.natvis",
-      "scenarios": ["ArrayRef<int> length 0", "ArrayRef<int> length 1", "ArrayRef<int> length 5", "empty StringRef", "ASCII StringRef", "StringRef with embedded NUL", "SmallVector elements", "SmallString text", "PointerIntPair null pointer and integer"],
-      "profile": "GCC or Clang, -O0 -g -gdwarf-4, LLVM headers from pinned checkout, live launch"
+      "scenarios": ["ArrayRef<int> length 0", "ArrayRef<int> length 1", "ArrayRef<int> length 5", "empty StringRef", "ASCII StringRef", "StringRef with embedded NUL", "SmallVector elements", "SmallString text", "PointerIntPair null pointer and integer", "Expected success and error layout diagnostics", "PointerUnion layout diagnostic", "Function and argument names", "add and ret instruction opcodes"],
+      "profile": "GCC or Clang, -O0 -g -gdwarf-4, LLVM headers from pinned checkout, LLVMCore, live launch"
     },
     {
       "id": "clang",
@@ -36,8 +36,8 @@
       "revision": "d9e90fd83ac2cb43cac950872493cdb2f723335c",
       "license": "Apache-2.0 WITH LLVM-exception",
       "natvis": "clang/utils/ClangVisualizers/clang.natvis",
-      "scenarios": ["compile coverage"],
-      "profile": "compile only"
+      "scenarios": ["Builtin dispatch", "Pointer dispatch", "Constant array dispatch", "Record dispatch", "cached flags", "Declarator views", "Tag declaration members", "recovered ParsedTemplateArgument display"],
+      "profile": "GCC or Clang, -O0 -g -gdwarf-4, representative layouts from pinned headers, live launch"
     },
     {
       "id": "microsoft-stl",

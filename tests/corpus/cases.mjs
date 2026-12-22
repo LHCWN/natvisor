@@ -1,4 +1,9 @@
-export function corpusCases(project, stringView, live = false) {
+const child = (name, value, type = "int") => [name, type, String(value)];
+const syntheticChild = (name, summary, children = []) =>
+  [name, "synthetic", summary, ...(children.length ? [children] : [])];
+const scenario = (variable, summary, children = [], extra = {}) => ({ variable, summary, children, ...extra });
+
+export function corpusCases(project, stringView, live = false, view = "") {
   if (project === "glm") return [
     { variable: "float_vector1", summary: "[0.123457]", children: [["x", "float", "0.123457"]] },
     { variable: "double_vector1", summary: "[0.123457]", children: [["x", "double", "0.123457"]] },
@@ -42,6 +47,64 @@ export function corpusCases(project, stringView, live = false) {
     { variable: "json_bool", summary: "true", children: [] },
     { variable: "json_integer", summary: "-42", children: [] },
   ];
+  if (project === "clang") {
+    const canonical = (name, type) => [name, type, null];
+    const kind = (value) => child("Kind", value, "clang::BuiltinType::Kind");
+    const flags = (pattern) => syntheticChild("Flags", pattern);
+    const typeClass = (value) => child("TypeClass", value, "clang::Type::TypeClass");
+    if (view === "cmn") return [
+      scenario("type_builtin", "BuiltinType", [
+        typeClass(1), flags(/No TypeBits set beyond TypeClass/), canonical("Canonical", "clang::QualType"),
+      ]),
+      scenario("type_pointer", "PointerType", [
+        typeClass(2), flags(/No TypeBits set beyond TypeClass/), canonical("Canonical", "clang::QualType"),
+      ]),
+      scenario("type_constant_array", "ConstantArrayType", [
+        typeClass(3), flags(/No TypeBits set beyond TypeClass/), canonical("Canonical", "clang::QualType"),
+      ]),
+      scenario("type_record", "RecordType", [
+        typeClass(4), flags(/No TypeBits set beyond TypeClass/), canonical("Canonical", "clang::QualType"),
+      ]),
+      scenario("type_cached", "BuiltinType", [
+        typeClass(1), flags(/CachedLinkage: External FromAST/), canonical("Canonical", "clang::QualType"),
+      ]),
+    ];
+    if (view === "flags") return [
+      scenario("type_builtin", /No TypeBits set beyond TypeClass/, [kind(1)], { summaryRegex: true }),
+      scenario("type_cached", "CachedLinkage: External FromAST", [kind(17)]),
+    ];
+    return [
+      scenario("type_builtin", "BuiltinType  {bool}", [kind(1)]),
+      scenario("type_pointer", /^PointerType  \{0x[0-9a-f]+ int \*\}$/, [
+        canonical("PointeeType", "clang::QualType"),
+        typeClass(2),
+        flags(/No TypeBits set beyond TypeClass/),
+        canonical("Canonical", "clang::QualType"),
+      ], { summaryRegex: true }),
+      scenario("type_constant_array", /^ConstantArrayType  \{0x[0-9a-f]+ int\[4\]\}$/, [
+        child("Size", 4, "unsigned long long"),
+        canonical("ElementType", "clang::QualType"),
+      ], { summaryRegex: true }),
+      scenario("type_record", "RecordType  {struct Widget}", [
+        canonical("TagType", "clang::TagType"),
+      ]),
+      scenario("type_cached", "BuiltinType  {long}", [kind(17)]),
+      scenario("declarator_decl", /^0x[0-9a-f]+ 0x[0-9a-f]+ int arr0x[0-9a-f]+ \[4\]$/, [
+        canonical("Name", "clang::DeclarationName"),
+        canonical("DeclType", "clang::QualType"),
+      ], { summaryRegex: true }),
+      scenario("tag_decl", "struct Widget", [
+        child("DeclKind", 1, "clang::Decl::Kind"),
+        syntheticChild("Members", null, [
+          ["[0]", "aggregate", /^Field \{0x[0-9a-f]+ 0x[0-9a-f]+ int arr0x[0-9a-f]+ \[4\]\}$/],
+        ]),
+      ]),
+      scenario("parsed_argument", /Template template argument:\s+0x0/, [
+        child("Kind", 2, "clang::ParsedTemplateArgument::KindType"),
+        ["Arg", "clang::TemplateName *", /^0x[0-9a-f]+(?: <[^>]+>)?$/],
+      ], { summaryRegex: true }),
+    ];
+  }
   if (project === "llvm") return [
     { variable: "empty", summary: "[]", children: [["[size]", "unsigned long", "0"]] },
     { variable: "single", summary: "[7]", children: [["[size]", "unsigned long", "1"], ["[0]", "int", "7"]] },
@@ -66,6 +129,19 @@ export function corpusCases(project, stringView, live = false) {
       ] },
       { variable: "pointer_int_pair", summary: "3: 0x0 [2]", children: [
         ["[ptr]", "int *", "0x0"], ["[int]", "unsigned long", "2"],
+      ] },
+      { variable: "expected_value", summary: /unknown member buffer/, children: [], summaryRegex: true },
+      { variable: "expected_error", summary: "Error", children: [] },
+      { variable: "pointer_union", summary: /unknown member Value/, children: [], summaryRegex: true },
+      { variable: "probe_function", deref: true, summary: '"fn" 0 0 0 0', children: [], ignoreChildren: true },
+      { variable: "probe_argument", deref: true, summary: '$(Type) 12 "arg" 0', children: [
+        ["Operands", "llvm::User *", /^0x[0-9a-f]+$/],
+      ] },
+      { variable: "probe_add", deref: true, summary: '"add"', children: [
+        ["[User]", "synthetic", /^0x[0-9a-f]+ \$\(Type\) 12 "sum" 0$/],
+      ] },
+      { variable: "probe_ret", deref: true, summary: '"ret"', children: [
+        ["[User]", "synthetic", /^0x[0-9a-f]+ \$\(Type\) 7 anon 0$/],
       ] },
     ] : []),
   ];

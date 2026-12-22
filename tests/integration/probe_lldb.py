@@ -57,6 +57,8 @@ def probe(target, case):
             _previous[name] = value
     if not value.IsValid():
         raise RuntimeError("could not find " + case["variable"])
+    if case.get("deref"):
+        value = value.Dereference()
     value.SetPreferSyntheticValue(True)
     summary = value.GetSummary() or None
     count = value.GetNumChildren()

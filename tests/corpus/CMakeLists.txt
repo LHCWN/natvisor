@@ -10,7 +10,18 @@ elseif(NATVISOR_CORPUS_PROJECT STREQUAL "nlohmann-json")
 elseif(NATVISOR_CORPUS_PROJECT STREQUAL "llvm")
   add_executable(natvisor_fixture llvm_fixture.cpp)
   target_include_directories(natvisor_fixture PRIVATE "${NATVISOR_CORPUS_CHECKOUT}/llvm/include" "${LLVM_BUILD}/include")
-  target_link_libraries(natvisor_fixture PRIVATE "${LLVM_BUILD}/lib/libLLVMSupport.a" "${LLVM_BUILD}/lib/libLLVMDemangle.a")
+  target_link_libraries(natvisor_fixture PRIVATE
+    "${LLVM_BUILD}/lib/libLLVMCore.a"
+    "${LLVM_BUILD}/lib/libLLVMRemarks.a"
+    "${LLVM_BUILD}/lib/libLLVMBitstreamReader.a"
+    "${LLVM_BUILD}/lib/libLLVMOption.a"
+    "${LLVM_BUILD}/lib/libLLVMBinaryFormat.a"
+    "${LLVM_BUILD}/lib/libLLVMTargetParser.a"
+    "${LLVM_BUILD}/lib/libLLVMSupport.a"
+    "${LLVM_BUILD}/lib/libLLVMDemangle.a")
+elseif(NATVISOR_CORPUS_PROJECT STREQUAL "clang")
+  add_executable(natvisor_fixture clang_fixture.cpp)
+  target_include_directories(natvisor_fixture PRIVATE "${NATVISOR_CORPUS_CHECKOUT}/clang/include")
 else()
   message(FATAL_ERROR "Unknown corpus fixture: ${NATVISOR_CORPUS_PROJECT}")
 endif()

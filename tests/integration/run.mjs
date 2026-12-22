@@ -16,7 +16,7 @@ const stringView = process.argv.includes("--string-view");
 const corpusId = process.argv.find((arg) => arg.startsWith("--corpus="))?.slice("--corpus=".length) ??
   (process.argv.includes("--llvm") ? "llvm" : undefined);
 const project = projects.find((entry) => entry.id === corpusId);
-if (corpusId !== undefined && (!project || !["glm", "nlohmann-json", "llvm"].includes(corpusId))) {
+if (corpusId !== undefined && (!project || !["glm", "nlohmann-json", "llvm", "clang"].includes(corpusId))) {
   throw Error(`No runtime fixture for ${JSON.stringify(corpusId)}`);
 }
 const llvm = corpusId === "llvm";
@@ -30,11 +30,14 @@ if (llvm && !llvmBuild) {
 if (corpusId === "nlohmann-json" && !live) {
   throw Error("nlohmann/json requires --live to initialize its global objects");
 }
+if (corpusId === "clang" && !live) {
+  throw Error("clang requires --live for debugger address-backed views");
+}
 const corpus = project && loadCorpus(project);
 if (corpus && !corpus.source) throw Error(`Missing pinned corpus input ${corpus.path}. See docs/local-testing.md.`);
 const verifyResume = live && !project;
 const targets = process.env.NATVISOR_TARGETS?.split(",") ?? ["gdb", "lldb"];
-const items = project ? corpusCases(project.id, stringView, live) : expectations(windows, view, stringView);
+const items = project ? corpusCases(project.id, stringView, live, view) : expectations(windows, view, stringView);
 const timeout = Number(process.env.NATVISOR_TIMEOUT_MS ?? 60_000);
 mkdirSync(directory, { recursive: true });
 
@@ -139,7 +142,9 @@ async function testDebugger(target) {
   copyFileSync(join(root, "tests", "integration", probe), join(directory, probe));
   await checkPython(`syntax_${target}`, script);
   writeFileSync(join(directory, "cases.json"), JSON.stringify({
-    items: items.map(({ variable, sample, raw, lookup }) => ({ variable, sample, raw, lookup: lookup?.[0] })), live,
+    items: items.map(({ variable, sample, raw, lookup, deref }) => ({
+      variable, sample, raw, lookup: lookup?.[0], deref,
+    })), live,
   }));
 
   const gdb = target === "gdb";
@@ -178,12 +183,26 @@ async function testDebugger(target) {
     // On Windows, LLDB may terminate lldb-server while it writes this banner.
     (liveLldb && (line === serverExit || (windows && unterminated && serverExit.startsWith(line)))));
   if (liveLldb) assert.match(output, /^NATVISOR_EXIT 0\r?$/mu, "LLDB inferior must exit normally");
-  assert.ok(output.includes(sample.summary), `${target} did not show the generated summary in its CLI`);
+  if (sample.summaryRegex) assert.match(output, new RegExp(sample.summary), `${target} did not show the generated summary in its CLI`);
+  else assert.ok(output.includes(sample.summary), `${target} did not show the generated summary in its CLI`);
   if (!project) assert.ok(output.includes("raw = 99"), `${target} did not show the raw fallback in its CLI`);
   const observations = observationsFrom(output);
   assert.equal(observations.length, verifyResume ? 2 : 1, `${target} reports`);
   const log = readFileSync(join(directory, target + ".log"), "utf8");
   const diagnostics = (log.match(/^\[natvisor [^\r\n]*/gmu) ?? []).join("\n");
+  function matches(actual, expected, label) {
+    if (expected instanceof RegExp) {
+      assert.match(actual, expected, label);
+      return;
+    }
+    if (Array.isArray(expected)) {
+      assert.ok(Array.isArray(actual), label);
+      assert.equal(actual.length, expected.length, label);
+      for (const [index, entry] of expected.entries()) matches(actual[index], entry, `${label}[${index}]`);
+      return;
+    }
+    assert.deepEqual(actual, expected, label);
+  }
   function compare(actual, expected) {
     assert.equal(actual.length, expected.length, target);
     for (const [index, data] of expected.entries()) {
@@ -191,7 +210,7 @@ async function testDebugger(target) {
       const observed = actual[index];
       if (data.summaryRegex) assert.match(observed.summary, new RegExp(data.summary), name);
       else assert.equal(observed.summary, data.summary, name);
-      assert.deepEqual(observed.children, data.children, name);
+      if (!data.ignoreChildren) matches(observed.children, data.children, name + " children");
       if (data.count !== undefined && target === "lldb") assert.equal(observed.count, data.count, name);
       if (data.sample !== undefined) assert.equal(observed.indexed_reads, data.sample, name + " indexed reads");
       if (data.lookup) assert.deepEqual(observed.lookup, data.lookup, name + " lookup by synthetic name");

@@ -5,20 +5,20 @@ usage() {
     cat <<'HELP'
 Run the Natvisor integration suite on Linux or WSL with real GDB and LLDB.
 
-Usage: scripts/test-local.sh [--live] [--llvm [--string-view] | --corpus=glm | --corpus=nlohmann-json]
+Usage: scripts/test-local.sh [--live] [--llvm [--string-view] | --corpus=glm | --corpus=nlohmann-json | --corpus=clang]
 
 The default profile reads ELF/DWARF values without launching the fixture.
 Use --live to launch the fixture and verify formatter refresh after a breakpoint.
 Set NATVISOR_GDB and NATVISOR_LLDB to select debugger executables.
 Set NATVISOR_CXX, NATVISOR_CMAKE, or NATVISOR_PYTHON to select other tools.
-See docs/local-testing.md for prerequisites and corpus profiles.
+See docs/local-testing.md for prerequisites and corpus profiles. The clang corpus requires --live; nlohmann-json also requires --live.
 HELP
 }
 
 for arg in "$@"; do
     case "$arg" in
         -h|--help) usage; exit 0 ;;
-        --live|--llvm|--string-view|--corpus=glm|--corpus=nlohmann-json) ;;
+        --live|--llvm|--string-view|--corpus=glm|--corpus=nlohmann-json|--corpus=clang) ;;
         *) printf 'Unknown option: %s\n' "$arg" >&2; usage >&2; exit 2 ;;
     esac
 done
