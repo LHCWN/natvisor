@@ -229,7 +229,18 @@ test("strict failure and partial exclusion retain rule diagnostics for each back
   }
 });
 
-test("a skipped overlap propagates while nested expansion dependencies use runtime fallback", () => {
+test("partial mode emits generic rules despite excluded overlapping specializations", () => {
+  const xml = type(display("wildcard"), "Shape&lt;*&gt;") +
+    type(display("{bad()}"), "Shape&lt;int&gt;");
+  const result = generate(xml, { mode: "partial" });
+  assert.equal(result.status, "partial");
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["accepted", "skipped"]);
+  assert.ok(result.coverage.rules[0].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
+  assert.match(result.code, /def _validate_0\(/);
+});
+
+test("generic overlap and nested expansion dependencies emit warnings with runtime fallback", () => {
   const xml = [
     type(display("wildcard"), "Shape&lt;*&gt;"),
     type(display("{bad()}") + expand(""), "Shape&lt;int&gt;"),
@@ -240,9 +251,11 @@ test("a skipped overlap propagates while nested expansion dependencies use runti
   const result = generate(xml, { mode: "partial" });
   assert.equal(result.status, "partial");
   assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-    ["skipped", "skipped", "accepted", "accepted", "accepted"]);
-  const warning = result.coverage.rules[2].diagnostics.find((diagnostic) => diagnostic.code === "NV_DEPENDENCY");
-  assert.equal(warning?.severity, "warning");
+    ["accepted", "skipped", "accepted", "accepted", "accepted"]);
+  for (const index of [0, 2]) {
+    const warning = result.coverage.rules[index].diagnostics.find((diagnostic) => diagnostic.code === "NV_DEPENDENCY");
+    assert.equal(warning?.severity, "warning");
+  }
 });
 
 test("partial mode keeps rules whose implicit nested summaries fall back to raw fields", () => {
@@ -332,8 +345,9 @@ test("an IncludeView specialization precedes a generic duplicate rule", () => {
   const partial = generate(type(display("{bad()}"), "Duplicate", 'IncludeView="detail"') + generic +
     type(display("ok"), "Other"), { mode: "partial" });
   assert.equal(partial.status, "partial", JSON.stringify(partial.diagnostics));
-  assert.deepEqual(partial.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
-  assert.ok(partial.coverage.rules[1].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+  assert.deepEqual(partial.coverage.rules.map((rule) => rule.status), ["skipped", "accepted", "accepted"]);
+  assert.ok(partial.coverage.rules[1].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
 });
 
 test("overlapping exact rules fail and disjoint nested patterns stay independent", () => {
@@ -428,14 +442,16 @@ test("Priority is scoped by source ordinal even when logical names agree", () =>
   assert.ok(result.diagnostics.some(({ code }) => code === "NV_TYPE_CONFLICT"));
 });
 
-test("an excluded rule disables overlapping lower-priority rules in partial mode", () => {
+test("an excluded rule warns on overlapping lower-priority rules in partial mode", () => {
   const result = generate(type(display("first"), "Probe", 'Priority="High"') +
     type(display("{bad()}"), "Probe", 'Priority="Medium"') +
     type(display("third"), "Probe", 'Priority="Low"') +
     type(display("okay"), "Other"), { mode: "partial" });
   assert.equal(result.status, "partial");
-  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["accepted", "skipped", "skipped", "accepted"]);
+  assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["accepted", "skipped", "accepted", "accepted"]);
   assert.match(result.code, /def _validate_0\(/);
+  assert.ok(result.coverage.rules[2].diagnostics.some(({ code, severity }) =>
+    code === "NV_DEPENDENCY" && severity === "warning"));
 });
 
 test("partial mode checks precedence for each matching alternative type", () => {
@@ -446,8 +462,9 @@ test("partial mode checks precedence for each matching alternative type", () => 
   for (const target of ["gdb", "lldb"]) {
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial");
-    assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["skipped", "skipped", "accepted"]);
-    assert.ok(result.coverage.rules[0].diagnostics.some(({ code }) => code === "NV_DEPENDENCY"));
+    assert.deepEqual(result.coverage.rules.map((rule) => rule.status), ["accepted", "skipped", "accepted"]);
+    assert.ok(result.coverage.rules[0].diagnostics.some(({ code, severity }) =>
+      code === "NV_DEPENDENCY" && severity === "warning"));
   }
 });
 
@@ -1093,7 +1110,7 @@ test("partial mode treats expressions used as integer sizes as scalar", () => {
     ["skipped", "accepted", "accepted", "accepted"]);
 });
 
-test("selection fallbacks enter the partial dependency fixpoint", () => {
+test("selection fallbacks emit warnings while keeping generic rules", () => {
   const xml = [
     type(display("{bad()}"), "Thing", 'Priority="High" ExcludeView="debug"'),
     type(display("fallback"), "Thing", 'Priority="Low"'),
@@ -1104,7 +1121,7 @@ test("selection fallbacks enter the partial dependency fixpoint", () => {
     const result = generate(xml, { mode: "partial" }, target);
     assert.equal(result.status, "partial", JSON.stringify(result.diagnostics));
     assert.deepEqual(result.coverage.rules.map((rule) => rule.status),
-      ["skipped", "skipped", "accepted", "accepted"]);
+      ["skipped", "accepted", "accepted", "accepted"]);
   }
 });
 

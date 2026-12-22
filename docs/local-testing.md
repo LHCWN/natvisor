@@ -64,7 +64,7 @@ bash scripts/fetch-corpus.sh microsoft-stl
 npm run test:corpus -- microsoft-stl
 ```
 
-The manifest records its SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`, 238 rules, and a minimum of 230 accepted rules per backend. The current input translates 230 of 238 rules in partial mode; seven rules have direct unsupported constructs (`name()`, `what()`, `capacity()`, `CustomVisualizer`, extension intrinsics, and two long-double casts) and one generic `std::vector<*>` rule remains blocked by selection precedence. The nested dependency warnings use runtime raw fallback. The same check runs in the `stl-corpus` GitHub Actions job.
+The manifest records its SHA-256 `41c3c394d1b64ca33bc1edf7fa96584ea9c6addeebe37b2c3a293eafddf14575`, 238 rules, and a minimum of 231 accepted rules per backend. The current input translates 231 of 238 rules in partial mode; seven rules have direct unsupported constructs (`name()`, `what()`, `capacity()`, `CustomVisualizer`, extension intrinsics, and two long-double casts). Accepted generic rules overlapping excluded specializations and nested dependency sites carry `NV_DEPENDENCY` warnings, with runtime validation/raw fallback. The same check runs in the `stl-corpus` GitHub Actions job.
 
 ## Run the Clang Natvis fixture
 

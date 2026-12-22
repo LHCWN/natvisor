@@ -311,6 +311,27 @@ def _member_type(tp, name, depth=0):
     raise _RenderError("unknown member " + name)
 
 
+def _field_location(tp, name, depth=0):
+    if depth >= _MAX_DEPTH or not tp.IsValid():
+        return None
+    fields = [tp.GetFieldAtIndex(index) for index in range(tp.GetNumberOfFields())]
+    for field in fields:
+        if field.GetName() == name:
+            return field.GetOffsetInBytes(), field.GetType().GetCanonicalType().GetUnqualifiedType()
+    for field in fields:
+        if field.GetName():
+            continue
+        found = _field_location(field.GetType().GetCanonicalType(), name, depth + 1)
+        if found is not None:
+            return field.GetOffsetInBytes() + found[0], found[1]
+    for index in range(tp.GetNumberOfDirectBaseClasses()):
+        base = tp.GetDirectBaseClassAtIndex(index)
+        found = _field_location(base.GetType().GetCanonicalType(), name, depth + 1)
+        if found is not None:
+            return base.GetOffsetInBytes() + found[0], found[1]
+    return None
+
+
 def _index_type(tp):
     if tp is _UNKNOWN_TYPE:
         return tp
@@ -494,56 +515,127 @@ def _resolve_owner_type(context, owner, base):
     return _lookup_type_name(context, base)
 
 
-def _template_argument_type(owner, index):
-    if not owner.IsValid() or index < 1 or index > owner.GetNumberOfTemplateArguments():
-        raise _RenderError("unavailable template argument $T" + str(index))
-    return owner.GetTemplateArgumentKind(index - 1)
+def _template_arguments_from_name(owner):
+    name = owner.GetName() if owner.IsValid() else None
+    if not name:
+        return []
+    start = name.find("<")
+    if start < 0:
+        return []
+    depth = 0
+    end = -1
+    for index in range(start, len(name)):
+        ch = name[index]
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    if end < 0:
+        return []
+    args = []
+    current = ""
+    depth = 0
+    for ch in name[start + 1:end]:
+        if ch == "<":
+            depth += 1
+        elif ch == ">":
+            depth -= 1
+        if ch == "," and depth == 0:
+            if current.strip():
+                args.append(current.strip())
+            current = ""
+        else:
+            current += ch
+    if current.strip():
+        args.append(current.strip())
+    return args
+
+
+def _template_argument_text(owner, index):
+    args = _template_arguments_from_name(owner)
+    return args[index - 1] if 0 < index <= len(args) else None
+
+
+def _template_argument_kind(owner, index):
+    if owner.IsValid() and 0 < index <= owner.GetNumberOfTemplateArguments():
+        return owner.GetTemplateArgumentKind(index - 1)
+    return None
+
+
+def _template_text_value(context, index, text):
+    text = text.strip()
+    if text == "true":
+        return _boolean(context, True)
+    if text == "false":
+        return _boolean(context, False)
+    if re.fullmatch(r"[+-]?(?:0[xX][0-9a-fA-F]+|0[bB][01]+|\d+)(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?", text):
+        return _constant(context, text)
+    raise _RenderError("unavailable template argument $T" + str(index))
 
 
 def _template_type(context, index):
     owner = _owner_type(context)
-    kind = _template_argument_type(owner, index)
-    if kind != lldb.eTemplateArgumentKindType:
+    kind = _template_argument_kind(owner, index)
+    if kind == lldb.eTemplateArgumentKindType:
+        tp = owner.GetTemplateArgumentType(index - 1)
+        if not tp.IsValid():
+            raise _RenderError("unavailable template argument $T" + str(index))
+        return tp.GetCanonicalType().GetUnqualifiedType()
+    if kind is not None and kind != lldb.eTemplateArgumentKindNull:
         raise _RenderError("template parameter $T" + str(index) + " is not a type")
-    tp = owner.GetTemplateArgumentType(index - 1)
-    if not tp.IsValid():
+    text = _template_argument_text(owner, index)
+    if text is None:
         raise _RenderError("unavailable template argument $T" + str(index))
-    return tp.GetCanonicalType().GetUnqualifiedType()
+    try:
+        return _named_type(context, text)
+    except _RenderError:
+        raise _RenderError("unavailable template argument $T" + str(index))
 
 
 def _template_value(context, index):
     owner = _owner_type(context)
-    kind = _template_argument_type(owner, index)
+    kind = _template_argument_kind(owner, index)
     if kind == lldb.eTemplateArgumentKindType:
         raise _RenderError("template parameter $T" + str(index) + " is not a value")
-    value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
-    if not value.IsValid():
+    if kind is not None and kind != lldb.eTemplateArgumentKindNull:
+        value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
+        if value.IsValid():
+            return _checked(value)
+    text = _template_argument_text(owner, index)
+    if text is None:
         raise _RenderError("unavailable template argument $T" + str(index))
-    return _checked(value)
+    return _template_text_value(context, index, text)
 
 
 def _template_label(context, index):
     owner = _owner_type(context)
-    kind = _template_argument_type(owner, index)
+    kind = _template_argument_kind(owner, index)
     if kind == lldb.eTemplateArgumentKindType:
         tp = owner.GetTemplateArgumentType(index - 1)
         if not tp.IsValid():
             raise _RenderError("unavailable template argument $T" + str(index))
         return tp.GetName() or ""
-    value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
-    if not value.IsValid():
+    if kind is not None and kind != lldb.eTemplateArgumentKindNull:
+        value = owner.GetTemplateArgumentValue(context.GetTarget(), index - 1)
+        if value.IsValid():
+            try:
+                value_kind = _type_kind(_type(value))
+                if value_kind in ("int", "bool"):
+                    return str(_integer(value))
+                if value_kind == "float":
+                    return str(_float(value))
+                if value_kind == "pointer":
+                    return format(_address(value), "#x")
+            except _EXPECTED:
+                pass
+            return value.GetValue() or ""
+    text = _template_argument_text(owner, index)
+    if text is None:
         raise _RenderError("unavailable template argument $T" + str(index))
-    try:
-        value_kind = _type_kind(_type(value))
-        if value_kind in ("int", "bool"):
-            return str(_integer(value))
-        if value_kind == "float":
-            return str(_float(value))
-        if value_kind == "pointer":
-            return format(_address(value), "#x")
-    except _EXPECTED:
-        pass
-    return value.GetValue() or ""
+    return text
 
 
 def _resolve_scope_type(context, scope):
@@ -765,9 +857,18 @@ def _member(value, name):
     if child.IsValid():
         return _raw(child)
     constant = _enum_constant_value(value, name)
-    if constant is None:
-        raise _RenderError("unknown member " + name)
-    return constant
+    if constant is not None:
+        return constant
+    found = _field_location(_type(value), name)
+    if found is not None:
+        offset, member_type = found
+        try:
+            address = _object_address(value)
+            if address:
+                return _at_address(value, address + offset, member_type)
+        except _EXPECTED:
+            pass
+    raise _RenderError("unknown member " + name)
 
 
 def _object_address(value):

@@ -563,21 +563,26 @@ export function analyzeSelection(
       reject(rule, "NV_EXPRESSION_LIMIT", "Generated expression exceeds Python's 200-level nesting limit", "Python expression nesting");
     }
   }
-  let excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
+  const excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
   if (excluded.length) {
-    let changed = true;
-    while (changed) {
-      changed = false;
-      const current = rules.filter((rule) => unsupported.get(rule.id)?.size);
-      for (const rule of current) {
-        for (const dependent of dependents.get(rule.id) ?? []) {
-          if (unsupported.get(dependent.id)?.size) continue;
-          reject(dependent, "NV_DEPENDENCY", `Selection may require excluded rule ${rule.id}`, "Type selection");
-          changed = true;
+    // Emitted generic rules keep layout validation, so excluded
+    // specializations fall through instead of blocking usable rules.
+    const selectionWarnings = new Map<Rule, Set<string>>();
+    for (const rule of excluded) {
+      for (const dependent of dependents.get(rule.id) ?? []) {
+        if (unsupported.get(dependent.id)?.size) continue;
+        let ids = selectionWarnings.get(dependent);
+        if (!ids) {
+          ids = new Set();
+          selectionWarnings.set(dependent, ids);
+          validations.add(dependent.id);
         }
+        ids.add(rule.id);
       }
     }
-    excluded = rules.filter((rule) => unsupported.get(rule.id)?.size);
+    for (const [rule, ids] of selectionWarnings) {
+      warn(rule, "NV_DEPENDENCY", `Selection may require excluded rules: ${[...ids].join(", ")}`);
+    }
     // Nested visualizations fall back to raw fields when their type has no
     // emitted rule. Keep those rules, but retain an explicit warning.
     const declared = rules.flatMap(patterns);
